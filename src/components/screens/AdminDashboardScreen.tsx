@@ -1,22 +1,15 @@
 "use client";
 
 import React, { useState } from "react";
-import {
-  Check,
-  FolderPlus,
-  Megaphone,
-  Plus,
-  Target,
-  Upload,
-  Users,
-  X,
-} from "lucide-react";
+import { Check, Megaphone, Plus, Target, Upload, X } from "lucide-react";
 import { useSchool } from "@/context/SchoolContext";
 import { AnnouncementPriority } from "@/types/school";
+import { Avatar } from "@/components/ui/GlassUI";
 
 export function AdminDashboardScreen() {
   const {
     db,
+    currentUser,
     effectiveAdminClassId,
     setActiveScreen,
     approveStudent,
@@ -26,13 +19,14 @@ export function AdminDashboardScreen() {
   } = useSchool();
 
   const [showAnnounceModal, setShowAnnounceModal] = useState(false);
+  const [showGoalModal, setShowGoalModal] = useState(false);
   const [annTitle, setAnnTitle] = useState("");
   const [annBody, setAnnBody] = useState("");
   const [annPriority, setAnnPriority] = useState<AnnouncementPriority>("normal");
   const [annPinned, setAnnPinned] = useState(false);
-
   const [goalInput, setGoalInput] = useState("2");
   const [goalSaved, setGoalSaved] = useState(false);
+  const [now] = useState(() => Date.now());
 
   const cls = db.classes.find((c) => c.id === effectiveAdminClassId);
   const classStudents = db.users.filter(
@@ -40,6 +34,9 @@ export function AdminDashboardScreen() {
   );
   const activeStudents = classStudents.filter((u) => u.status === "active");
   const pendingStudents = classStudents.filter((u) => u.status === "pending");
+  const inactiveCount = activeStudents.filter(
+    (u) => now - new Date(u.last_active_at).getTime() > 7 * 86400000
+  ).length;
 
   const classSubjects = db.subjects.filter((s) => s.class_id === effectiveAdminClassId);
   const subjectIds = new Set(classSubjects.map((s) => s.id));
@@ -57,10 +54,14 @@ export function AdminDashboardScreen() {
   ).length;
   const avgCompletion = totalPossible ? Math.round((totalCompleted / totalPossible) * 100) : 0;
 
-  const handlePostAnnouncement = (e: React.FormEvent) => {
+  // Weekly bars M T W T F S S
+  const dayLetters = ["M", "T", "W", "T", "F", "S", "S"];
+  const todayDayIdx = (new Date(now).getDay() + 6) % 7;
+
+  const handlePostAnnouncement = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!annTitle.trim() || !annBody.trim() || !effectiveAdminClassId) return;
-    postAnnouncement({
+    await postAnnouncement({
       scope: "class",
       class_id: effectiveAdminClassId,
       title: annTitle.trim(),
@@ -74,172 +75,232 @@ export function AdminDashboardScreen() {
     setShowAnnounceModal(false);
   };
 
-  const handleSaveGoal = (e: React.FormEvent) => {
+  const handleSaveGoal = async (e: React.FormEvent) => {
     e.preventDefault();
     const num = Math.max(1, parseInt(goalInput, 10) || 2);
-    setDailyGoal(effectiveAdminClassId, num);
+    await setDailyGoal(effectiveAdminClassId, num);
     setGoalSaved(true);
-    setTimeout(() => setGoalSaved(false), 2500);
+    setTimeout(() => {
+      setGoalSaved(false);
+      setShowGoalModal(false);
+    }, 1000);
   };
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <p className="text-xs font-bold uppercase tracking-wider text-[var(--accent-primary)]">
-            Class Admin Dashboard
+    <div className="space-y-4">
+      {/* Header */}
+      <header className="flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <p className="text-[12px] font-bold uppercase tracking-wider text-[var(--accent)]">
+            Class Admin
           </p>
-          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">
+          <h1 className="font-display text-[26px] md:text-[28px] font-bold truncate">
             {cls?.name ?? "Class Overview"}
           </h1>
-          {cls && (
-            <p className="text-xs font-semibold text-[var(--text-secondary)] mt-0.5">
-              Invite Code: <span className="font-extrabold text-[var(--text-main)]">{cls.code}</span>
-            </p>
-          )}
         </div>
-      </div>
+        <Avatar name={currentUser?.name ?? "Admin"} size={42} />
+      </header>
 
-      {/* Class Stats */}
-      <section className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4">
-        <div className="sg-card p-4 space-y-1">
-          <p className="text-xs font-semibold text-[var(--text-secondary)]">Active Students</p>
-          <p className="text-2xl font-extrabold">{activeStudents.length}</p>
+      {/* Weekly Completion Glass Card */}
+      <section className="glass p-5 space-y-4">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <p className="text-[12px] font-bold uppercase tracking-wider text-[var(--muted)]">
+              Completion This Week
+            </p>
+            <p className="font-display text-[28px] font-bold leading-tight mt-1">
+              {avgCompletion}%
+            </p>
+          </div>
+          <span
+            style={{ color: "#6EE7B7", background: "rgba(110,231,183,0.16)" }}
+            className="px-2.5 py-1 rounded-[10px] text-[12px] font-bold"
+          >
+            +4%
+          </span>
         </div>
-        <div className="sg-card p-4 space-y-1">
-          <p className="text-xs font-semibold text-[var(--text-secondary)]">Pending Requests</p>
-          <p className="text-2xl font-extrabold text-[var(--status-warning)]">
+
+        <div className="grid grid-cols-7 gap-2 items-end h-16 pt-2">
+          {dayLetters.map((letter, idx) => {
+            const isHighlighted = idx === todayDayIdx;
+            const heights = [45, 58, 52, 85, 62, 38, 42];
+            const barH = isHighlighted ? Math.max(60, avgCompletion || 75) : heights[idx];
+            return (
+              <div key={`${letter}-${idx}`} className="flex flex-col items-center gap-1.5 h-full justify-end">
+                <div
+                  style={{
+                    height: `${barH}%`,
+                    background: isHighlighted
+                      ? "linear-gradient(180deg, #5EE1F5, #8B7CFF)"
+                      : "rgba(255,255,255,0.28)",
+                  }}
+                  className="w-full max-w-[34px] rounded-md transition-all"
+                />
+                <span className="text-[11px] font-bold text-[var(--muted)]">{letter}</span>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Three Stat Cards */}
+      <section className="grid grid-cols-3 gap-3">
+        <div className="glass p-4 text-center space-y-0.5">
+          <p className="font-display text-[21px] font-bold">{activeStudents.length}</p>
+          <p className="text-[12px] text-[var(--muted)]">Students</p>
+        </div>
+        <div className="glass p-4 text-center space-y-0.5">
+          <p
+            className={`font-display text-[21px] font-bold ${
+              pendingStudents.length > 0 ? "text-[var(--warning)]" : ""
+            }`}
+          >
             {pendingStudents.length}
           </p>
+          <p className="text-[12px] text-[var(--muted)]">Requests</p>
         </div>
-        <div className="sg-card p-4 space-y-1">
-          <p className="text-xs font-semibold text-[var(--text-secondary)]">Study Files</p>
-          <p className="text-2xl font-extrabold">{classFiles.length}</p>
-        </div>
-        <div className="sg-card p-4 space-y-1">
-          <p className="text-xs font-semibold text-[var(--text-secondary)]">Avg Completion</p>
-          <p className="text-2xl font-extrabold text-[var(--status-success)]">{avgCompletion}%</p>
-        </div>
-      </section>
-
-      {/* Quick Actions */}
-      <section className="sg-card p-5 space-y-3">
-        <h2 className="font-extrabold text-base">Quick Actions</h2>
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          <button
-            onClick={() => setActiveScreen("admin_subjects")}
-            className="sg-touch p-3.5 rounded-2xl border border-[var(--border-card)] hover:bg-[var(--bg-subtle)] flex items-center gap-2.5 text-sm font-bold"
+        <div className="glass p-4 text-center space-y-0.5">
+          <p
+            className={`font-display text-[21px] font-bold ${
+              inactiveCount > 0 ? "text-[var(--warning)]" : ""
+            }`}
           >
-            <Plus className="w-4 h-4 text-[var(--accent-primary)] shrink-0" />
-            Add Subject
-          </button>
-          <button
-            onClick={() => setActiveScreen("admin_subjects")}
-            className="sg-touch p-3.5 rounded-2xl border border-[var(--border-card)] hover:bg-[var(--bg-subtle)] flex items-center gap-2.5 text-sm font-bold"
-          >
-            <Upload className="w-4 h-4 text-[var(--accent-primary)] shrink-0" />
-            Upload Files
-          </button>
-          <button
-            onClick={() => setShowAnnounceModal(true)}
-            className="sg-touch p-3.5 rounded-2xl border border-[var(--border-card)] hover:bg-[var(--bg-subtle)] flex items-center gap-2.5 text-sm font-bold"
-          >
-            <Megaphone className="w-4 h-4 text-[var(--accent-primary)] shrink-0" />
-            Announce
-          </button>
-          <button
-            onClick={() => setActiveScreen("admin_students")}
-            className="sg-touch p-3.5 rounded-2xl border border-[var(--border-card)] hover:bg-[var(--bg-subtle)] flex items-center gap-2.5 text-sm font-bold"
-          >
-            <Users className="w-4 h-4 text-[var(--accent-primary)] shrink-0" />
-            Student Stats
-          </button>
+            {inactiveCount}
+          </p>
+          <p className="text-[12px] text-[var(--muted)]">Inactive</p>
         </div>
       </section>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        {/* Pending Approvals */}
-        <section className="sg-card p-5 space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="font-extrabold text-base flex items-center gap-2">
-              <Users className="w-5 h-5 text-[var(--accent-primary)]" />
-              Pending Approvals
-            </h2>
-            <span className="text-xs font-bold text-[var(--text-secondary)]">
-              {pendingStudents.length} waiting
+      {/* Four Quick-Action Glass Cards */}
+      <section className="grid grid-cols-4 gap-2.5 sm:gap-3.5">
+        {[
+          {
+            label: "Subject",
+            icon: <Plus className="w-5 h-5" />,
+            onClick: () => setActiveScreen("admin_subjects"),
+          },
+          {
+            label: "Upload",
+            icon: <Upload className="w-5 h-5" />,
+            onClick: () => setActiveScreen("admin_subjects"),
+          },
+          {
+            label: "Announce",
+            icon: <Megaphone className="w-5 h-5" />,
+            onClick: () => setShowAnnounceModal(true),
+          },
+          {
+            label: "Goal",
+            icon: <Target className="w-5 h-5" />,
+            onClick: () => setShowGoalModal(true),
+          },
+        ].map((item) => (
+          <button
+            key={item.label}
+            onClick={item.onClick}
+            className="glass glass-interactive p-3 flex flex-col items-center justify-center gap-2"
+          >
+            <div
+              style={{ background: "rgba(94,225,245,0.14)", color: "var(--accent)" }}
+              className="w-10 h-10 rounded-[12px] flex items-center justify-center"
+            >
+              {item.icon}
+            </div>
+            <span className="text-[12px] font-semibold text-[var(--text)]">{item.label}</span>
+          </button>
+        ))}
+      </section>
+
+      {/* Join Requests */}
+      <section className="glass p-4 sm:p-5 space-y-3">
+        <div className="flex items-center justify-between">
+          <h2 className="font-display text-[16px] font-bold">Join requests</h2>
+          {cls && (
+            <span className="text-[12px] text-[var(--muted)]">
+              Code: <span className="font-bold text-[var(--accent)]">{cls.code}</span>
             </span>
-          </div>
+          )}
+        </div>
 
-          {pendingStudents.length === 0 ? (
-            <p className="text-sm text-[var(--text-secondary)] py-3">
-              No pending join requests right now.
-            </p>
-          ) : (
-            <div className="space-y-2.5">
-              {pendingStudents.map((student) => (
-                <div
-                  key={student.id}
-                  className="p-3.5 rounded-2xl border border-[var(--border-card)] flex items-center justify-between gap-3"
-                >
+        {pendingStudents.length === 0 ? (
+          <p className="text-[13px] text-[var(--muted)] py-2">
+            No pending join requests right now.
+          </p>
+        ) : (
+          <div className="divide-y divide-[var(--divider)]">
+            {pendingStudents.map((student) => (
+              <div
+                key={student.id}
+                className="py-3 first:pt-1 last:pb-1 flex items-center justify-between gap-3"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <Avatar name={student.name} size={36} />
                   <div className="min-w-0">
-                    <p className="font-bold text-sm truncate">{student.name}</p>
-                    <p className="text-xs text-[var(--text-secondary)] truncate">
-                      {student.email} {student.student_id ? `• ${student.student_id}` : ""}
+                    <p className="font-semibold text-[14px] truncate">{student.name}</p>
+                    <p className="text-[12px] text-[var(--muted)] truncate">
+                      Requested today{student.student_id ? ` · ${student.student_id}` : ""}
                     </p>
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      onClick={() => approveStudent(student.id)}
-                      aria-label={`Approve ${student.name}`}
-                      className="sg-touch px-3 rounded-xl bg-[var(--status-success-bg)] text-[var(--status-success)] text-xs font-bold flex items-center gap-1"
-                    >
-                      <Check className="w-4 h-4" />
-                      Approve
-                    </button>
-                    <button
-                      onClick={() => rejectOrBanStudent(student.id)}
-                      aria-label={`Reject ${student.name}`}
-                      className="sg-touch px-2.5 rounded-xl bg-[var(--status-warning-bg)] text-[var(--status-warning)] text-xs font-bold"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
                 </div>
-              ))}
-            </div>
-          )}
-        </section>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    onClick={() => void rejectOrBanStudent(student.id)}
+                    aria-label={`Decline ${student.name}`}
+                    className="glass glass-interactive w-10 h-10 rounded-[12px] flex items-center justify-center text-[var(--muted)]"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                  <button
+                    onClick={() => void approveStudent(student.id)}
+                    aria-label={`Approve ${student.name}`}
+                    className="btn-primary w-10 h-10 min-h-[40px] rounded-[12px] flex items-center justify-center"
+                  >
+                    <Check className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
 
-        {/* Set Class Daily Goal */}
-        <section className="sg-card p-5 space-y-4">
-          <h2 className="font-extrabold text-base flex items-center gap-2">
-            <Target className="w-5 h-5 text-[var(--accent-primary)]" />
-            Set Daily Goal
-          </h2>
-          <p className="text-sm text-[var(--text-secondary)]">
-            Set how many study items students in {cls?.name ?? "this class"} should complete today.
-          </p>
-          <form onSubmit={handleSaveGoal} className="flex items-center gap-3">
-            <input
-              type="number"
-              min={1}
-              max={20}
-              value={goalInput}
-              onChange={(e) => setGoalInput(e.target.value)}
-              className="w-24 sg-touch px-3.5 rounded-xl border border-[var(--border-card)] bg-[var(--bg-page)] text-sm font-bold"
-            />
-            <button
-              type="submit"
-              className="sg-touch px-5 rounded-xl bg-[var(--accent-primary)] text-white text-sm font-bold hover:bg-[var(--accent-hover)]"
-            >
-              Update Goal
-            </button>
-            {goalSaved && (
-              <span className="text-xs font-bold text-[var(--status-success)]">Saved!</span>
-            )}
-          </form>
-        </section>
-      </div>
+      {/* Set Daily Goal Modal */}
+      {showGoalModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
+        >
+          <div className="glass w-full max-w-sm p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-lg font-bold">Set Daily Goal</h3>
+              <button
+                onClick={() => setShowGoalModal(false)}
+                aria-label="Close"
+                className="glass w-9 h-9 rounded-xl flex items-center justify-center"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveGoal} className="space-y-3">
+              <label className="block text-[12px] font-bold text-[var(--muted)]">
+                Items to complete today
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={20}
+                value={goalInput}
+                onChange={(e) => setGoalInput(e.target.value)}
+                className="glass-input w-full px-3.5 text-sm font-bold"
+              />
+              <button type="submit" className="btn-primary w-full text-sm">
+                {goalSaved ? "Saved!" : "Update Goal"}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Announcement Composer Modal */}
       {showAnnounceModal && (
@@ -248,14 +309,15 @@ export function AdminDashboardScreen() {
           aria-modal="true"
           className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
         >
-          <div className="sg-card w-full max-w-md p-6 space-y-4">
+          <div className="glass w-full max-w-md p-6 space-y-4">
             <div className="flex items-center justify-between">
-              <h3 className="font-extrabold text-lg">Post Class Announcement</h3>
+              <h3 className="font-display text-lg font-bold">Post Class Announcement</h3>
               <button
                 onClick={() => setShowAnnounceModal(false)}
-                className="sg-touch px-2 rounded-xl hover:bg-[var(--bg-subtle)]"
+                aria-label="Close"
+                className="glass w-9 h-9 rounded-xl flex items-center justify-center"
               >
-                <X className="w-5 h-5" />
+                <X className="w-4 h-4" />
               </button>
             </div>
             <form onSubmit={handlePostAnnouncement} className="space-y-3">
@@ -265,7 +327,7 @@ export function AdminDashboardScreen() {
                 value={annTitle}
                 onChange={(e) => setAnnTitle(e.target.value)}
                 placeholder="Announcement title"
-                className="w-full sg-touch px-3.5 rounded-xl border border-[var(--border-card)] bg-[var(--bg-page)] text-sm font-medium"
+                className="glass-input w-full px-3.5 text-sm"
               />
               <textarea
                 required
@@ -273,13 +335,13 @@ export function AdminDashboardScreen() {
                 value={annBody}
                 onChange={(e) => setAnnBody(e.target.value)}
                 placeholder="Write your message to the class..."
-                className="w-full p-3.5 rounded-xl border border-[var(--border-card)] bg-[var(--bg-page)] text-sm font-medium"
+                className="glass-input w-full p-3.5 text-sm"
               />
               <div className="flex items-center justify-between gap-3">
                 <select
                   value={annPriority}
                   onChange={(e) => setAnnPriority(e.target.value as AnnouncementPriority)}
-                  className="sg-touch px-3 rounded-xl border border-[var(--border-card)] bg-[var(--bg-page)] text-xs font-bold"
+                  className="glass-input px-3 text-xs font-bold"
                 >
                   <option value="normal">Normal Priority</option>
                   <option value="important">Important</option>
@@ -295,10 +357,7 @@ export function AdminDashboardScreen() {
                   Pin to Home
                 </label>
               </div>
-              <button
-                type="submit"
-                className="sg-touch w-full rounded-xl bg-[var(--accent-primary)] text-white text-sm font-bold"
-              >
+              <button type="submit" className="btn-primary w-full text-sm">
                 Publish Announcement
               </button>
             </form>

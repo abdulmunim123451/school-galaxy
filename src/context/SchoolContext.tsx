@@ -1,41 +1,56 @@
 "use client";
 
-import React, { createContext, useContext, useEffect, useMemo, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { DemoDatabase, INITIAL_DEMO_DB } from "@/data/seed";
 import {
   Announcement,
   AnnouncementPriority,
   AppScreen,
   Category,
-  DEFAULT_CATEGORY_NAMES,
   FileDifficulty,
   FileProgress,
   FileType,
   FileVisibility,
-  ProgressStatus,
+  LeaderboardEntry,
   SchoolClass,
   StudyFile,
   Subject,
   SubjectColorKey,
   User,
   UserRole,
-  getLevelForXp,
 } from "@/types/school";
-import { isSupabaseConfigured, getSupabaseClient } from "@/lib/supabase/client";
+import {
+  getSupabaseClient,
+  isDemoModeAllowed,
+  isSupabaseConfigured,
+} from "@/lib/supabase/client";
+import {
+  OfflineMeta,
+  cacheFileOffline,
+  listOfflineMeta,
+  removeOfflineFile,
+} from "@/lib/offlineCache";
+import { ActionResult, createAuthActions } from "@/hooks/useAuthActions";
+import { createProgressActions } from "@/hooks/useProgressActions";
+import { createAdminActions } from "@/hooks/useAdminActions";
+import { createOwnerActions } from "@/hooks/useOwnerActions";
+
+export type { ActionResult };
 
 const STORAGE_KEY = "school_galaxy_demo_db_v1";
 const AUTH_USER_KEY = "school_galaxy_current_user_id_v1";
-const DARK_MODE_KEY = "school_galaxy_dark_mode_v1";
-const OFFLINE_FILES_KEY = "school_galaxy_offline_files_v1";
 
 interface SchoolContextValue {
   db: DemoDatabase;
+  leaderboard: LeaderboardEntry[];
   currentUser: User | null;
+  authLoading: boolean;
+  dataLoading: boolean;
+  dataError: string | null;
   isSupabaseMode: boolean;
-  darkMode: boolean;
-  toggleDarkMode: () => void;
+  demoModeAllowed: boolean;
+  refreshData: () => Promise<void>;
 
-  // Navigation
   activeScreen: AppScreen;
   setActiveScreen: (screen: AppScreen) => void;
   selectedSubjectId: string | null;
@@ -46,40 +61,46 @@ interface SchoolContextValue {
   openFileViewer: (fileId: string) => void;
   closeFileViewer: () => void;
 
-  // Owner "View as admin"
   viewAsAdminClassId: string | null;
   enterViewAsAdmin: (classId: string) => void;
   exitViewAsAdmin: () => void;
   effectiveAdminClassId: string | null;
 
-  // Auth
   loginAsDemoUser: (userId: string) => void;
-  loginWithCredentials: (email: string) => { ok: boolean; error?: string };
+  loginWithCredentials: (email: string, password: string) => Promise<ActionResult>;
   signupWithClassCode: (input: {
     name: string;
     email: string;
+    password: string;
     studentId?: string;
     classCode: string;
-  }) => { ok: boolean; error?: string };
-  logout: () => void;
+  }) => Promise<ActionResult>;
+  sendPasswordReset: (email: string) => Promise<ActionResult>;
+  logout: () => Promise<void>;
   resetDemoData: () => void;
 
-  // Student Progress & PDF Tracking
   getFileProgress: (fileId: string, userId?: string) => FileProgress | undefined;
   updateFileProgress: (
     fileId: string,
     patch: Partial<Pick<FileProgress, "status" | "last_page" | "time_spent" | "bookmarked">>
-  ) => void;
-  markFileCompleted: (fileId: string) => number; // returns XP awarded (0 if already awarded)
-  toggleBookmark: (fileId: string) => void;
+  ) => Promise<void>;
+  markFileCompleted: (fileId: string) => Promise<{ xpAwarded: number; error?: string }>;
+  toggleBookmark: (fileId: string) => Promise<void>;
+  getSignedFileUrl: (rawUrl: string) => Promise<string | null>;
 
-  // Class Admin Actions (Screens 11 & 12)
-  approveStudent: (userId: string) => void;
-  rejectOrBanStudent: (userId: string) => void;
-  createSubject: (classId: string, name: string, color: SubjectColorKey) => void;
-  updateSubject: (subjectId: string, patch: Partial<Pick<Subject, "name" | "color" | "hidden" | "order">>) => void;
-  reorderSubjects: (classId: string, orderedIds: string[]) => void;
-  createCategory: (subjectId: string, name: string, parentId?: string | null) => void;
+  approveStudent: (userId: string) => Promise<ActionResult>;
+  rejectOrBanStudent: (userId: string) => Promise<ActionResult>;
+  createSubject: (classId: string, name: string, color: SubjectColorKey) => Promise<ActionResult>;
+  updateSubject: (
+    subjectId: string,
+    patch: Partial<Pick<Subject, "name" | "color" | "hidden" | "order">>
+  ) => Promise<ActionResult>;
+  reorderSubjects: (classId: string, orderedIds: string[]) => Promise<ActionResult>;
+  createCategory: (
+    subjectId: string,
+    name: string,
+    parentId?: string | null
+  ) => Promise<ActionResult>;
   uploadFile: (input: {
     category_id: string;
     title: string;
@@ -94,13 +115,18 @@ interface SchoolContextValue {
     points: number;
     visibility: FileVisibility;
     disable_download?: boolean;
-  }) => void;
+    localFile?: File;
+    subjectId?: string;
+    classId?: string;
+  }) => Promise<ActionResult>;
   bulkUploadFiles: (
     categoryId: string,
-    items: Array<{ title: string; url: string; type: FileType; points?: number }>
-  ) => void;
-  updateFile: (fileId: string, patch: Partial<StudyFile>) => void;
-  duplicateFileToClass: (fileId: string, targetClassId: string) => void;
+    items: Array<{ title: string; url: string; type: FileType; points?: number; localFile?: File }>,
+    subjectId?: string,
+    classId?: string
+  ) => Promise<ActionResult>;
+  updateFile: (fileId: string, patch: Partial<StudyFile>) => Promise<ActionResult>;
+  duplicateFileToClass: (fileId: string, targetClassId: string) => Promise<ActionResult>;
   postAnnouncement: (input: {
     scope: "school" | "class";
     class_id: string | null;
@@ -109,108 +135,321 @@ interface SchoolContextValue {
     priority: AnnouncementPriority;
     pinned: boolean;
     expires_at?: string;
-  }) => void;
-  setDailyGoal: (classId: string | null, target: number) => void;
+  }) => Promise<ActionResult>;
+  setDailyGoal: (classId: string | null, target: number) => Promise<ActionResult>;
 
-  // Owner Actions (Screen 16)
-  createClass: (name: string, code: string) => { ok: boolean; error?: string };
-  deleteClass: (classId: string) => void;
-  assignClassAdmin: (userId: string, classId: string) => void;
-  removeClassAdmin: (userId: string, classId: string) => void;
-  moveStudentToClass: (userId: string, targetClassId: string) => void;
-  updateSchoolSettings: (patch: { school_name?: string; accent_color?: string }) => void;
+  createClass: (name: string, code: string) => Promise<ActionResult>;
+  deleteClass: (classId: string) => Promise<ActionResult>;
+  rotateClassCode: (classId: string, newCode?: string, active?: boolean) => Promise<ActionResult>;
+  assignClassAdmin: (userId: string, classId: string) => Promise<ActionResult>;
+  removeClassAdmin: (userId: string, classId: string) => Promise<ActionResult>;
+  moveStudentToClass: (userId: string, targetClassId: string) => Promise<ActionResult>;
+  updateSchoolSettings: (patch: {
+    school_name?: string;
+    accent_color?: string;
+    logo_url?: string;
+  }) => Promise<ActionResult>;
 
-  // Phase 2 Actions
-  sendReminder: (studentId: string, message: string) => void;
-  adjustStudentXp: (studentId: string, delta: number) => void;
-
-  // Phase 3 Actions: Submissions, Badges, Notifications, Announcements, Offline
+  sendReminder: (studentId: string, message: string) => Promise<ActionResult>;
+  adjustStudentXp: (studentId: string, delta: number) => Promise<ActionResult>;
   isOnline: boolean;
+  offlineMeta: OfflineMeta[];
   offlineFileIds: string[];
-  toggleOfflineFile: (fileId: string) => void;
-  submitAssignment: (fileId: string, fileName: string, uploadUrl: string) => void;
-  gradeSubmission: (submissionId: string, marks: number, feedback: string) => void;
-  markAnnouncementRead: (announcementId: string) => void;
-  toggleAnnouncementReaction: (announcementId: string, reaction: string) => void;
-  markNotificationRead: (notificationId: string) => void;
+  saveFileForOffline: (file: StudyFile) => Promise<ActionResult>;
+  removeFileFromOffline: (fileId: string) => Promise<void>;
+  toggleOfflineFile: (fileId: string) => Promise<void>;
+  submitAssignment: (
+    fileId: string,
+    fileName: string,
+    uploadUrl: string,
+    localFile?: File
+  ) => Promise<ActionResult>;
+  gradeSubmission: (
+    submissionId: string,
+    marks: number,
+    feedback: string
+  ) => Promise<ActionResult>;
+  markAnnouncementRead: (announcementId: string) => Promise<void>;
+  toggleAnnouncementReaction: (announcementId: string, reaction: string) => Promise<void>;
+  markNotificationRead: (notificationId: string) => Promise<void>;
+  markAllNotificationsRead: () => Promise<void>;
   requestPushPermission: () => Promise<NotificationPermission | "unsupported">;
 }
 
 const SchoolContext = createContext<SchoolContextValue | null>(null);
 
+const EMPTY_DB: DemoDatabase = {
+  settings: { school_name: "School Galaxy", accent_color: "#3451F5" },
+  classes: [],
+  users: [],
+  class_admins: [],
+  subjects: [],
+  categories: [],
+  files: [],
+  progress: [],
+  submissions: [],
+  announcements: [],
+  announcement_reactions: [],
+  daily_goals: [],
+  badges: [],
+  user_badges: [],
+  notifications: [],
+  audit_log: [],
+};
+
 export function SchoolProvider({ children }: { children: React.ReactNode }) {
-  const [db, setDb] = useState<DemoDatabase>(INITIAL_DEMO_DB);
-  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
-  const [hydrated, setHydrated] = useState(false);
-  const [darkMode, setDarkMode] = useState(false);
+  const supabaseMode = isSupabaseConfigured();
+  const demoAllowed = isDemoModeAllowed();
+
+  const [db, setDb] = useState<DemoDatabase>(() => {
+    if (supabaseMode) return EMPTY_DB;
+    if (typeof window !== "undefined") {
+      try {
+        const savedDb = localStorage.getItem(STORAGE_KEY);
+        if (savedDb) {
+          const parsed = JSON.parse(savedDb);
+          return {
+            ...INITIAL_DEMO_DB,
+            ...parsed,
+            badges: parsed.badges ?? INITIAL_DEMO_DB.badges,
+            user_badges: parsed.user_badges ?? INITIAL_DEMO_DB.user_badges,
+            notifications: parsed.notifications ?? INITIAL_DEMO_DB.notifications,
+            submissions: parsed.submissions ?? INITIAL_DEMO_DB.submissions,
+            announcement_reactions:
+              parsed.announcement_reactions ?? INITIAL_DEMO_DB.announcement_reactions,
+          };
+        }
+      } catch {
+        // ignore
+      }
+    }
+    return INITIAL_DEMO_DB;
+  });
+
+  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
+  const [currentUserId, setCurrentUserId] = useState<string | null>(() => {
+    if (supabaseMode || typeof window === "undefined") return null;
+    return localStorage.getItem(AUTH_USER_KEY);
+  });
+  const [authLoading, setAuthLoading] = useState<boolean>(supabaseMode);
+  const [dataLoading, setDataLoading] = useState<boolean>(false);
+  const [dataError, setDataError] = useState<string | null>(null);
 
   const [activeScreen, setActiveScreen] = useState<AppScreen>("home");
   const [selectedSubjectId, setSelectedSubjectId] = useState<string | null>(null);
   const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(null);
   const [activeFileId, setActiveFileId] = useState<string | null>(null);
   const [viewAsAdminClassId, setViewAsAdminClassId] = useState<string | null>(null);
-  const [isOnline, setIsOnline] = useState(true);
-  const [offlineFileIds, setOfflineFileIds] = useState<string[]>([]);
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== "undefined" ? navigator.onLine : true
+  );
+  const [offlineMeta, setOfflineMeta] = useState<OfflineMeta[]>([]);
 
-  // Hydrate from localStorage + register PWA service worker
+  const loadSupabaseData = useCallback(async (uid: string) => {
+    const supabase = getSupabaseClient();
+    if (!supabase) return;
+    setDataLoading(true);
+    setDataError(null);
+    try {
+      const [
+        settingsRes,
+        classesRes,
+        usersRes,
+        adminsRes,
+        subjectsRes,
+        categoriesRes,
+        filesRes,
+        progressRes,
+        submissionsRes,
+        announcementsRes,
+        readsRes,
+        reactionsRes,
+        goalsRes,
+        badgesRes,
+        userBadgesRes,
+        notificationsRes,
+        auditRes,
+        leaderboardRes,
+      ] = await Promise.all([
+        supabase.from("school_settings").select("*").limit(1).maybeSingle(),
+        supabase.from("classes").select("*").order("created_at", { ascending: true }),
+        supabase.from("users").select("*").order("name", { ascending: true }),
+        supabase.from("class_admins").select("*"),
+        supabase.from("subjects").select("*").order("order", { ascending: true }),
+        supabase.from("categories").select("*").order("order", { ascending: true }),
+        supabase.from("files").select("*").is("deleted_at", null).order("created_at", { ascending: false }),
+        supabase.from("progress").select("*"),
+        supabase.from("submissions").select("*").order("created_at", { ascending: false }),
+        supabase.from("announcements").select("*").order("created_at", { ascending: false }),
+        supabase.from("announcement_reads").select("*"),
+        supabase.from("announcement_reactions").select("*"),
+        supabase.from("daily_goals").select("*"),
+        supabase.from("badges").select("*"),
+        supabase.from("user_badges").select("*"),
+        supabase.from("notifications").select("*").eq("user_id", uid).order("created_at", { ascending: false }),
+        supabase.from("audit_log").select("*, users(name)").order("time", { ascending: false }).limit(100),
+        supabase.rpc("get_leaderboard", { scope_filter: "school", timeframe_filter: "all_time" }),
+      ]);
+
+      const readsByAnn = new Map<string, string[]>();
+      (readsRes.data ?? []).forEach((r: { announcement_id: string; user_id: string }) => {
+        const arr = readsByAnn.get(r.announcement_id) ?? [];
+        arr.push(r.user_id);
+        readsByAnn.set(r.announcement_id, arr);
+      });
+
+      const mappedUsers: User[] = (usersRes.data ?? []).map((u: Record<string, unknown>) => ({
+        id: String(u.id),
+        name: String(u.name ?? "User"),
+        email: String(u.email ?? ""),
+        student_id: u.student_id ? String(u.student_id) : undefined,
+        role: (u.role as UserRole) ?? "student",
+        class_id: u.class_id ? String(u.class_id) : null,
+        avatar: u.avatar ? String(u.avatar) : undefined,
+        xp: Number(u.xp ?? 0),
+        level: (u.level as User["level"]) ?? "Cadet",
+        streak: Number(u.streak ?? 0),
+        status: (u.status as User["status"]) ?? "pending",
+        last_active_at: String(u.last_active_at ?? u.created_at ?? new Date().toISOString()),
+      }));
+
+      const mappedAnnouncements: Announcement[] = (announcementsRes.data ?? []).map(
+        (a: Record<string, unknown>) => ({
+          id: String(a.id),
+          scope: (a.scope as "school" | "class") ?? "school",
+          class_id: a.class_id ? String(a.class_id) : null,
+          title: String(a.title ?? ""),
+          body: String(a.body ?? ""),
+          priority: (a.priority as AnnouncementPriority) ?? "normal",
+          pinned: Boolean(a.pinned),
+          expires_at: a.expires_at ? String(a.expires_at) : undefined,
+          created_by: String(a.created_by ?? ""),
+          created_at: String(a.created_at ?? new Date().toISOString()),
+          read_by: readsByAnn.get(String(a.id)) ?? [],
+        })
+      );
+
+      const mappedAudit = (auditRes.data ?? []).map((row: Record<string, unknown>) => ({
+        id: String(row.id),
+        user_id: String(row.user_id ?? ""),
+        user_name:
+          row.users && typeof row.users === "object" && "name" in row.users
+            ? String((row.users as { name: string }).name)
+            : "Admin",
+        action: String(row.action ?? ""),
+        target: String(row.target ?? ""),
+        time: String(row.time ?? new Date().toISOString()),
+      }));
+
+      setDb({
+        settings: settingsRes.data
+          ? {
+              school_name: settingsRes.data.school_name ?? "School Galaxy",
+              logo_url: settingsRes.data.logo_url ?? undefined,
+              accent_color: settingsRes.data.accent_color ?? "#3451F5",
+            }
+          : { school_name: "School Galaxy", accent_color: "#3451F5" },
+        classes: (classesRes.data ?? []) as SchoolClass[],
+        users: mappedUsers,
+        class_admins: (adminsRes.data ?? []) as DemoDatabase["class_admins"],
+        subjects: (subjectsRes.data ?? []) as Subject[],
+        categories: (categoriesRes.data ?? []) as Category[],
+        files: (filesRes.data ?? []) as StudyFile[],
+        progress: (progressRes.data ?? []) as FileProgress[],
+        submissions: (submissionsRes.data ?? []).map((s: Record<string, unknown>) => ({
+          id: String(s.id),
+          user_id: String(s.user_id),
+          file_id: String(s.file_id),
+          file_name: String(s.file_name ?? "Submission"),
+          upload_url: String(s.upload_url),
+          marks: s.marks != null ? Number(s.marks) : undefined,
+          max_marks: Number(s.max_marks ?? 100),
+          feedback: s.feedback ? String(s.feedback) : undefined,
+          status: (s.status as "submitted" | "checked") ?? "submitted",
+          created_at: String(s.created_at ?? new Date().toISOString()),
+          checked_at: s.checked_at ? String(s.checked_at) : undefined,
+        })),
+        announcements: mappedAnnouncements,
+        announcement_reactions: (reactionsRes.data ?? []) as DemoDatabase["announcement_reactions"],
+        daily_goals: (goalsRes.data ?? []) as DemoDatabase["daily_goals"],
+        badges: (badgesRes.data ?? []) as DemoDatabase["badges"],
+        user_badges: (userBadgesRes.data ?? []) as DemoDatabase["user_badges"],
+        notifications: (notificationsRes.data ?? []) as DemoDatabase["notifications"],
+        audit_log: mappedAudit,
+      });
+
+      if (!leaderboardRes.error && Array.isArray(leaderboardRes.data)) {
+        setLeaderboard(leaderboardRes.data as LeaderboardEntry[]);
+      }
+    } catch (err) {
+      setDataError(err instanceof Error ? err.message : "Failed to load school data.");
+    } finally {
+      setDataLoading(false);
+    }
+  }, [setDataLoading, setDataError, setDb, setLeaderboard]);
+
+  const refreshData = useCallback(async () => {
+    if (supabaseMode && currentUserId) {
+      await loadSupabaseData(currentUserId);
+    }
+  }, [supabaseMode, currentUserId, loadSupabaseData]);
+
   useEffect(() => {
-    setIsOnline(typeof navigator !== "undefined" ? navigator.onLine : true);
     const onOnline = () => setIsOnline(true);
     const onOffline = () => setIsOnline(false);
     window.addEventListener("online", onOnline);
     window.addEventListener("offline", onOffline);
 
-    try {
-      const savedDb = localStorage.getItem(STORAGE_KEY);
-      if (savedDb) {
-        const parsed = JSON.parse(savedDb);
-        setDb({
-          ...INITIAL_DEMO_DB,
-          ...parsed,
-          badges: parsed.badges ?? INITIAL_DEMO_DB.badges,
-          user_badges: parsed.user_badges ?? INITIAL_DEMO_DB.user_badges,
-          notifications: parsed.notifications ?? INITIAL_DEMO_DB.notifications,
-          submissions: parsed.submissions ?? INITIAL_DEMO_DB.submissions,
-          announcement_reactions:
-            parsed.announcement_reactions ?? INITIAL_DEMO_DB.announcement_reactions,
-        });
-      }
-      const savedUser = localStorage.getItem(AUTH_USER_KEY);
-      if (savedUser) {
-        setCurrentUserId(savedUser);
-      }
-      const savedDark = localStorage.getItem(DARK_MODE_KEY);
-      if (savedDark === "true") {
-        setDarkMode(true);
-        document.documentElement.classList.add("dark");
-      }
-      const savedOffline = localStorage.getItem(OFFLINE_FILES_KEY);
-      if (savedOffline) {
-        setOfflineFileIds(JSON.parse(savedOffline));
-      }
-    } catch {
-      // ignore storage errors
-    }
-    setHydrated(true);
-
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.register("/sw.js").catch(() => {});
+    }
+
+    const supabase = getSupabaseClient();
+    if (supabase) {
+      supabase.auth.getUser().then(({ data }) => {
+        const uid = data.user?.id ?? null;
+        setCurrentUserId(uid);
+        if (uid) {
+          setOfflineMeta(listOfflineMeta(uid));
+          void loadSupabaseData(uid);
+        }
+        setAuthLoading(false);
+      });
+
+      const {
+        data: { subscription },
+      } = supabase.auth.onAuthStateChange((_event, session) => {
+        const uid = session?.user?.id ?? null;
+        setCurrentUserId(uid);
+        if (uid) {
+          setOfflineMeta(listOfflineMeta(uid));
+          void loadSupabaseData(uid);
+        } else {
+          setViewAsAdminClassId(null);
+        }
+      });
+
+      return () => {
+        subscription.unsubscribe();
+        window.removeEventListener("online", onOnline);
+        window.removeEventListener("offline", onOffline);
+      };
     }
 
     return () => {
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
     };
-  }, []);
+  }, [loadSupabaseData]);
 
   useEffect(() => {
-    if (!hydrated) return;
+    if (supabaseMode) return;
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
     } catch {
       // ignore
     }
-  }, [db, hydrated]);
+  }, [db, supabaseMode]);
 
   const currentUser = useMemo(
     () => db.users.find((u) => u.id === currentUserId) ?? null,
@@ -220,116 +459,60 @@ export function SchoolProvider({ children }: { children: React.ReactNode }) {
   const effectiveAdminClassId = useMemo(() => {
     if (!currentUser) return null;
     if (currentUser.role === "owner") {
-      return viewAsAdminClassId ?? currentUser.class_id;
+      return viewAsAdminClassId ?? currentUser.class_id ?? db.classes[0]?.id ?? null;
     }
     if (currentUser.role === "class_admin") {
       return currentUser.class_id;
     }
     return null;
-  }, [currentUser, viewAsAdminClassId]);
+  }, [currentUser, viewAsAdminClassId, db.classes]);
 
-  const toggleDarkMode = () => {
-    setDarkMode((prev) => {
-      const next = !prev;
-      document.documentElement.classList.toggle("dark", next);
-      localStorage.setItem(DARK_MODE_KEY, String(next));
-      return next;
-    });
-  };
+  const authActions = createAuthActions({
+    db,
+    setDb,
+    currentUserId,
+    setCurrentUserId,
+    loadSupabaseData,
+    demoAllowed,
+    authUserKey: AUTH_USER_KEY,
+  });
 
-  const appendAudit = (
-    draft: DemoDatabase,
-    actor: User | null,
-    action: string,
-    target: string
-  ): DemoDatabase => {
-    if (!actor) return draft;
-    return {
-      ...draft,
-      audit_log: [
-        {
-          id: `aud-${Date.now()}`,
-          user_id: actor.id,
-          user_name: actor.name,
-          action,
-          target,
-          time: new Date().toISOString(),
-        },
-        ...draft.audit_log,
-      ].slice(0, 100),
-    };
-  };
+  const progressActions = createProgressActions({
+    db,
+    setDb,
+    currentUser,
+    loadSupabaseData,
+    setDataError,
+  });
+
+  const adminActions = createAdminActions({
+    db,
+    setDb,
+    currentUser,
+    effectiveAdminClassId,
+    loadSupabaseData,
+  });
+
+  const ownerActions = createOwnerActions({
+    db,
+    setDb,
+    currentUser,
+    loadSupabaseData,
+  });
 
   const loginAsDemoUser = (userId: string) => {
+    if (!demoAllowed) return;
     setCurrentUserId(userId);
     localStorage.setItem(AUTH_USER_KEY, userId);
     setViewAsAdminClassId(null);
     const user = db.users.find((u) => u.id === userId);
-    if (user?.role === "owner") {
-      setActiveScreen("owner_control");
-    } else if (user?.role === "class_admin") {
-      setActiveScreen("admin_dashboard");
-    } else {
-      setActiveScreen("home");
-    }
-  };
-
-  const loginWithCredentials = (email: string) => {
-    const found = db.users.find(
-      (u) => u.email.toLowerCase() === email.trim().toLowerCase()
-    );
-    if (!found) {
-      return { ok: false, error: "No account found with that email. Use a demo account or sign up with a class code." };
-    }
-    if (found.status === "banned") {
-      return { ok: false, error: "This account has been suspended by the school owner." };
-    }
-    loginAsDemoUser(found.id);
-    return { ok: true };
-  };
-
-  const signupWithClassCode = (input: {
-    name: string;
-    email: string;
-    studentId?: string;
-    classCode: string;
-  }) => {
-    const cls = db.classes.find(
-      (c) => c.code.toUpperCase() === input.classCode.trim().toUpperCase()
-    );
-    if (!cls) {
-      return { ok: false, error: "Invalid class code. Ask your Class Admin or Owner for the code." };
-    }
-    if (db.users.some((u) => u.email.toLowerCase() === input.email.trim().toLowerCase())) {
-      return { ok: false, error: "An account with this email already exists." };
-    }
-    const newUser: User = {
-      id: `usr-${Date.now()}`,
-      name: input.name.trim(),
-      email: input.email.trim().toLowerCase(),
-      student_id: input.studentId?.trim() || undefined,
-      role: "student",
-      class_id: cls.id,
-      xp: 0,
-      level: "Cadet",
-      streak: 0,
-      status: "pending",
-      last_active_at: new Date().toISOString(),
-    };
-    setDb((prev) => ({ ...prev, users: [...prev.users, newUser] }));
-    setCurrentUserId(newUser.id);
-    localStorage.setItem(AUTH_USER_KEY, newUser.id);
-    setActiveScreen("home");
-    return { ok: true };
-  };
-
-  const logout = () => {
-    setCurrentUserId(null);
-    setViewAsAdminClassId(null);
-    localStorage.removeItem(AUTH_USER_KEY);
+    if (user?.role === "owner") setActiveScreen("owner_control");
+    else if (user?.role === "class_admin") setActiveScreen("admin_dashboard");
+    else setActiveScreen("home");
   };
 
   const resetDemoData = () => {
+    if (supabaseMode) return;
     setDb(INITIAL_DEMO_DB);
     localStorage.setItem(STORAGE_KEY, JSON.stringify(INITIAL_DEMO_DB));
   };
@@ -352,7 +535,7 @@ export function SchoolProvider({ children }: { children: React.ReactNode }) {
         (p) => p.file_id === fileId && p.user_id === currentUser.id
       );
       if (!existing || existing.status === "not_started") {
-        updateFileProgress(fileId, { status: "opened" });
+        void progressActions.updateFileProgress(fileId, { status: "opened" });
       }
     }
   };
@@ -376,285 +559,21 @@ export function SchoolProvider({ children }: { children: React.ReactNode }) {
     return db.progress.find((p) => p.file_id === fileId && p.user_id === uid);
   };
 
-  const updateFileProgress = (
-    fileId: string,
-    patch: Partial<Pick<FileProgress, "status" | "last_page" | "time_spent" | "bookmarked">>
-  ) => {
-    if (!currentUser) return;
-    const now = new Date().toISOString();
-    setDb((prev) => {
-      const idx = prev.progress.findIndex(
-        (p) => p.file_id === fileId && p.user_id === currentUser.id
-      );
-      if (idx === -1) {
-        const created: FileProgress = {
-          user_id: currentUser.id,
-          file_id: fileId,
-          status: patch.status ?? "opened",
-          last_page: patch.last_page ?? 1,
-          time_spent: patch.time_spent ?? 0,
-          xp_awarded: 0,
-          bookmarked: patch.bookmarked ?? false,
-          updated_at: now,
-        };
-        return { ...prev, progress: [...prev.progress, created] };
-      }
-      const next = [...prev.progress];
-      next[idx] = { ...next[idx], ...patch, updated_at: now };
-      return { ...prev, progress: next };
-    });
-  };
-
-  const markFileCompleted = (fileId: string): number => {
-    if (!currentUser) return 0;
-    const file = db.files.find((f) => f.id === fileId);
-    if (!file) return 0;
-    const existing = db.progress.find(
-      (p) => p.file_id === fileId && p.user_id === currentUser.id
-    );
-    // Anti-cheat: XP awarded only once per file
-    const alreadyAwarded = existing && existing.xp_awarded > 0;
-    let xpToAward = alreadyAwarded ? 0 : file.points;
-    if (!alreadyAwarded) {
-      if (file.deadline) {
-        const onTime = Date.now() <= new Date(file.deadline).getTime();
-        xpToAward = onTime ? xpToAward + 5 : Math.max(5, Math.floor(xpToAward * 0.5));
-      }
-      if (currentUser.streak >= 3) {
-        xpToAward += Math.min(15, currentUser.streak);
-      }
-    }
-
-    // In real Supabase mode, award XP strictly via SECURITY DEFINER RPC (never trust client XP)
-    const supabase = getSupabaseClient();
-    if (supabase) {
-      void supabase.rpc("complete_file", { target_file_id: fileId });
-    }
-
-    const now = new Date().toISOString();
-
-    setDb((prev) => {
-      const idx = prev.progress.findIndex(
-        (p) => p.file_id === fileId && p.user_id === currentUser.id
-      );
-      const updatedProgress = [...prev.progress];
-      if (idx === -1) {
-        updatedProgress.push({
-          user_id: currentUser.id,
-          file_id: fileId,
-          status: "completed",
-          last_page: 1,
-          time_spent: 60,
-          completed_at: now,
-          xp_awarded: xpToAward,
-          bookmarked: false,
-          updated_at: now,
-        });
-      } else {
-        updatedProgress[idx] = {
-          ...updatedProgress[idx],
-          status: "completed",
-          completed_at: updatedProgress[idx].completed_at ?? now,
-          xp_awarded:
-            existing && existing.xp_awarded > 0 ? existing.xp_awarded : xpToAward,
-          updated_at: now,
-        };
-      }
-
-      const updatedUsers = prev.users.map((u) => {
-        if (u.id !== currentUser.id || xpToAward === 0) return u;
-        const newXp = u.xp + xpToAward;
-        return { ...u, xp: newXp, level: getLevelForXp(newXp), last_active_at: now };
-      });
-
-      // Automatic Badge Awarding (Phase 3)
-      const existingBadges = new Set(
-        (prev.user_badges ?? [])
-          .filter((ub) => ub.user_id === currentUser.id)
-          .map((ub) => ub.badge_id)
-      );
-      const newBadges = [...(prev.user_badges ?? [])];
-      const awardBadge = (badgeId: string) => {
-        if (!existingBadges.has(badgeId)) {
-          existingBadges.add(badgeId);
-          newBadges.push({ user_id: currentUser.id, badge_id: badgeId, awarded_at: now });
-        }
-      };
-
-      awardBadge("bdg-first");
-      if (currentUser.streak >= 7) awardBadge("bdg-streak7");
-      if (file.deadline && Date.now() <= new Date(file.deadline).getTime()) {
-        awardBadge("bdg-early");
-      }
-      const cat = prev.categories.find((c) => c.id === file.category_id);
-      const parentCat = cat?.parent_id
-        ? prev.categories.find((c) => c.id === cat.parent_id)
-        : null;
-      if (
-        cat?.name.toLowerCase().includes("past") ||
-        parentCat?.name.toLowerCase().includes("past")
-      ) {
-        awardBadge("bdg-past");
-      }
-      const classRank = updatedUsers
-        .filter((u) => u.class_id === currentUser.class_id && u.status === "active")
-        .sort((a, b) => b.xp - a.xp)
-        .findIndex((u) => u.id === currentUser.id);
-      if (classRank >= 0 && classRank < 3) {
-        awardBadge("bdg-top3");
-      }
-
-      return {
-        ...prev,
-        progress: updatedProgress,
-        users: updatedUsers,
-        user_badges: newBadges,
-      };
-    });
-
-    return xpToAward;
-  };
-
-  const toggleBookmark = (fileId: string) => {
+  const toggleBookmark = async (fileId: string) => {
     const existing = getFileProgress(fileId);
-    updateFileProgress(fileId, { bookmarked: !existing?.bookmarked });
-  };
-
-  const approveStudent = (userId: string) => {
-    setDb((prev) => {
-      const targetUser = prev.users.find((u) => u.id === userId);
-      const next: DemoDatabase = {
-        ...prev,
-        users: prev.users.map((u) =>
-          u.id === userId ? { ...u, status: "active" } : u
-        ),
-      };
-      return appendAudit(next, currentUser, "Approved student", targetUser?.name ?? userId);
+    await progressActions.updateFileProgress(fileId, {
+      bookmarked: !existing?.bookmarked,
     });
   };
 
-  const rejectOrBanStudent = (userId: string) => {
-    setDb((prev) => {
-      const targetUser = prev.users.find((u) => u.id === userId);
-      const next: DemoDatabase = {
-        ...prev,
-        users: prev.users.map((u) =>
-          u.id === userId ? { ...u, status: "banned" } : u
-        ),
-      };
-      return appendAudit(next, currentUser, "Banned/Rejected user", targetUser?.name ?? userId);
-    });
-  };
-
-  const createSubject = (classId: string, name: string, color: SubjectColorKey) => {
-    const subjectId = `sub-${Date.now()}`;
-    setDb((prev) => {
-      const classSubjects = prev.subjects.filter((s) => s.class_id === classId);
-      const newSubject: Subject = {
-        id: subjectId,
-        class_id: classId,
-        name: name.trim(),
-        color,
-        order: classSubjects.length + 1,
-        hidden: false,
-      };
-      const defaultCats: Category[] = DEFAULT_CATEGORY_NAMES.map((catName, index) => ({
-        id: `cat-${subjectId}-${index}`,
-        subject_id: subjectId,
-        name: catName,
-        parent_id: null,
-        order: index + 1,
-      }));
-      const next: DemoDatabase = {
-        ...prev,
-        subjects: [...prev.subjects, newSubject],
-        categories: [...prev.categories, ...defaultCats],
-      };
-      return appendAudit(next, currentUser, "Created subject", name.trim());
-    });
-  };
-
-  const updateSubject = (
-    subjectId: string,
-    patch: Partial<Pick<Subject, "name" | "color" | "hidden" | "order">>
-  ) => {
-    setDb((prev) => ({
-      ...prev,
-      subjects: prev.subjects.map((s) => (s.id === subjectId ? { ...s, ...patch } : s)),
-    }));
-  };
-
-  const reorderSubjects = (classId: string, orderedIds: string[]) => {
-    setDb((prev) => ({
-      ...prev,
-      subjects: prev.subjects.map((s) => {
-        if (s.class_id !== classId) return s;
-        const idx = orderedIds.indexOf(s.id);
-        return idx === -1 ? s : { ...s, order: idx + 1 };
-      }),
-    }));
-  };
-
-  const createCategory = (subjectId: string, name: string, parentId: string | null = null) => {
-    setDb((prev) => {
-      const siblings = prev.categories.filter(
-        (c) => c.subject_id === subjectId && c.parent_id === parentId
-      );
-      const newCat: Category = {
-        id: `cat-${Date.now()}`,
-        subject_id: subjectId,
-        name: name.trim(),
-        parent_id: parentId,
-        order: siblings.length + 1,
-      };
-      const next: DemoDatabase = { ...prev, categories: [...prev.categories, newCat] };
-      return appendAudit(next, currentUser, "Added category", name.trim());
-    });
-  };
-
-  const uploadFile = (input: {
-    category_id: string;
-    title: string;
-    description?: string;
-    type: FileType;
-    url: string;
-    tags: string[];
-    chapter?: string;
-    year?: number;
-    difficulty?: FileDifficulty;
-    deadline?: string;
-    points: number;
-    visibility: FileVisibility;
-    disable_download?: boolean;
-  }) => {
-    setDb((prev) => {
-      const catFiles = prev.files.filter((f) => f.category_id === input.category_id);
-      const newFile: StudyFile = {
-        id: `file-${Date.now()}`,
-        ...input,
-        order: catFiles.length + 1,
-        uploaded_by: currentUser?.id ?? "usr-admin-10a",
-        created_at: new Date().toISOString(),
-        demo_pages:
-          input.type === "pdf"
-            ? [
-                `${input.title}\n\n${input.description || "Uploaded study material."}\n\nChapter: ${input.chapter || "General"} | Points: ${input.points} XP`,
-              ]
-            : undefined,
-      };
-      const next: DemoDatabase = { ...prev, files: [newFile, ...prev.files] };
-      return appendAudit(next, currentUser, "Uploaded file", input.title);
-    });
-  };
-
-  const bulkUploadFiles = (
+  const bulkUploadFiles = async (
     categoryId: string,
-    items: Array<{ title: string; url: string; type: FileType; points?: number }>
-  ) => {
-    setDb((prev) => {
-      const now = Date.now();
-      const created: StudyFile[] = items.map((item, idx) => ({
-        id: `file-${now}-${idx}`,
+    items: Array<{ title: string; url: string; type: FileType; points?: number; localFile?: File }>,
+    subjectId?: string,
+    classId?: string
+  ): Promise<ActionResult> => {
+    for (const item of items) {
+      const res = await adminActions.uploadFile({
         category_id: categoryId,
         title: item.title,
         type: item.type,
@@ -662,32 +581,27 @@ export function SchoolProvider({ children }: { children: React.ReactNode }) {
         tags: ["bulk-upload"],
         points: item.points ?? 20,
         visibility: "visible",
-        order: idx + 1,
-        uploaded_by: currentUser?.id ?? "usr-admin-10a",
-        created_at: new Date().toISOString(),
-        demo_pages: [`${item.title}\n\nUploaded via bulk upload.`],
-      }));
-      const next: DemoDatabase = { ...prev, files: [...created, ...prev.files] };
-      return appendAudit(next, currentUser, "Bulk uploaded files", `${items.length} files`);
-    });
+        localFile: item.localFile,
+        subjectId,
+        classId,
+      });
+      if (!res.ok) return res;
+    }
+    return { ok: true };
   };
 
-  const updateFile = (fileId: string, patch: Partial<StudyFile>) => {
-    setDb((prev) => ({
-      ...prev,
-      files: prev.files.map((f) => (f.id === fileId ? { ...f, ...patch } : f)),
-    }));
-  };
-
-  const duplicateFileToClass = (fileId: string, targetClassId: string) => {
+  const duplicateFileToClass = async (
+    fileId: string,
+    targetClassId: string
+  ): Promise<ActionResult> => {
     const file = db.files.find((f) => f.id === fileId);
-    if (!file) return;
+    if (!file) return { ok: false, error: "File not found" };
     const targetSubject = db.subjects.find((s) => s.class_id === targetClassId);
-    if (!targetSubject) return;
+    if (!targetSubject) return { ok: false, error: "Target class has no subjects yet." };
     const targetCategory = db.categories.find((c) => c.subject_id === targetSubject.id);
-    if (!targetCategory) return;
+    if (!targetCategory) return { ok: false, error: "Target subject has no categories." };
 
-    uploadFile({
+    return adminActions.uploadFile({
       category_id: targetCategory.id,
       title: `${file.title} (Copy)`,
       description: file.description,
@@ -704,269 +618,56 @@ export function SchoolProvider({ children }: { children: React.ReactNode }) {
     });
   };
 
-  const postAnnouncement = (input: {
-    scope: "school" | "class";
-    class_id: string | null;
-    title: string;
-    body: string;
-    priority: AnnouncementPriority;
-    pinned: boolean;
-    expires_at?: string;
-  }) => {
-    const newAnn: Announcement = {
-      id: `ann-${Date.now()}`,
-      ...input,
-      created_by: currentUser?.id ?? "usr-owner",
-      created_at: new Date().toISOString(),
-      read_by: currentUser ? [currentUser.id] : [],
-    };
-    setDb((prev) => {
-      const next = { ...prev, announcements: [newAnn, ...prev.announcements] };
-      return appendAudit(next, currentUser, "Posted announcement", input.title);
-    });
-  };
+  const offlineFileIds = useMemo(() => offlineMeta.map((m) => m.fileId), [offlineMeta]);
 
-  const setDailyGoal = (classId: string | null, target: number) => {
-    const today = new Date().toISOString().slice(0, 10);
-    setDb((prev) => {
-      const existingIdx = prev.daily_goals.findIndex(
-        (g) => g.class_id === classId && g.date === today
-      );
-      const goals = [...prev.daily_goals];
-      if (existingIdx >= 0) {
-        goals[existingIdx] = { ...goals[existingIdx], target };
-      } else {
-        goals.push({
-          id: `goal-${Date.now()}`,
-          class_id: classId,
-          type: "complete_files",
-          target,
-          date: today,
-        });
-      }
-      return { ...prev, daily_goals: goals };
-    });
-  };
-
-  const createClass = (name: string, code: string) => {
-    const cleanCode = code.trim().toUpperCase();
-    if (!name.trim() || !cleanCode) {
-      return { ok: false, error: "Class name and invite code are required." };
+  const saveFileForOffline = async (file: StudyFile): Promise<ActionResult> => {
+    if (!currentUser) return { ok: false, error: "Not signed in" };
+    if (file.disable_download) {
+      return { ok: false, error: "Offline download is disabled for this file." };
     }
-    if (db.classes.some((c) => c.code.toUpperCase() === cleanCode)) {
-      return { ok: false, error: "That class code is already in use." };
+    try {
+      const resolvedUrl = (await progressActions.getSignedFileUrl(file.url)) ?? file.url;
+      await cacheFileOffline(
+        currentUser.id,
+        file.id,
+        file.title,
+        resolvedUrl,
+        file.demo_pages?.join("\n\n---\n\n") ?? file.description ?? file.title
+      );
+      setOfflineMeta(listOfflineMeta(currentUser.id));
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : "Failed to save file offline.",
+      };
     }
-    const newCls: SchoolClass = {
-      id: `cls-${Date.now()}`,
-      name: name.trim(),
-      code: cleanCode,
-      created_at: new Date().toISOString(),
-    };
-    setDb((prev) => {
-      const next = { ...prev, classes: [...prev.classes, newCls] };
-      return appendAudit(next, currentUser, "Created class", newCls.name);
-    });
-    return { ok: true };
   };
 
-  const deleteClass = (classId: string) => {
-    setDb((prev) => {
-      const target = prev.classes.find((c) => c.id === classId);
-      const next: DemoDatabase = {
-        ...prev,
-        classes: prev.classes.filter((c) => c.id !== classId),
-        class_admins: prev.class_admins.filter((ca) => ca.class_id !== classId),
-      };
-      return appendAudit(next, currentUser, "Deleted class", target?.name ?? classId);
-    });
-  };
-
-  const assignClassAdmin = (userId: string, classId: string) => {
-    setDb((prev) => {
-      const user = prev.users.find((u) => u.id === userId);
-      const cls = prev.classes.find((c) => c.id === classId);
-      const already = prev.class_admins.some(
-        (ca) => ca.user_id === userId && ca.class_id === classId
-      );
-      const next: DemoDatabase = {
-        ...prev,
-        class_admins: already
-          ? prev.class_admins
-          : [...prev.class_admins, { user_id: userId, class_id: classId }],
-        users: prev.users.map((u) =>
-          u.id === userId
-            ? {
-                ...u,
-                role: u.role === "owner" ? "owner" : ("class_admin" as UserRole),
-                class_id: classId,
-                status: "active",
-              }
-            : u
-        ),
-      };
-      return appendAudit(
-        next,
-        currentUser,
-        "Assigned Class Admin",
-        `${user?.name ?? userId} -> ${cls?.name ?? classId}`
-      );
-    });
-  };
-
-  const removeClassAdmin = (userId: string, classId: string) => {
-    setDb((prev) => {
-      const user = prev.users.find((u) => u.id === userId);
-      const remaining = prev.class_admins.filter(
-        (ca) => !(ca.user_id === userId && ca.class_id === classId)
-      );
-      const stillAdminAnywhere = remaining.some((ca) => ca.user_id === userId);
-      const next: DemoDatabase = {
-        ...prev,
-        class_admins: remaining,
-        users: prev.users.map((u) =>
-          u.id === userId && u.role !== "owner" && !stillAdminAnywhere
-            ? { ...u, role: "student" }
-            : u
-        ),
-      };
-      return appendAudit(next, currentUser, "Removed Class Admin", user?.name ?? userId);
-    });
-  };
-
-  const moveStudentToClass = (userId: string, targetClassId: string) => {
-    setDb((prev) => {
-      const user = prev.users.find((u) => u.id === userId);
-      const cls = prev.classes.find((c) => c.id === targetClassId);
-      const next: DemoDatabase = {
-        ...prev,
-        users: prev.users.map((u) =>
-          u.id === userId ? { ...u, class_id: targetClassId } : u
-        ),
-      };
-      return appendAudit(
-        next,
-        currentUser,
-        "Moved student",
-        `${user?.name ?? userId} -> ${cls?.name ?? targetClassId}`
-      );
-    });
-  };
-
-  const updateSchoolSettings = (patch: { school_name?: string; accent_color?: string }) => {
-    setDb((prev) => ({
-      ...prev,
-      settings: { ...prev.settings, ...patch },
-    }));
-  };
-
-  const sendReminder = (studentId: string, message: string) => {
-    setDb((prev) => {
-      const target = prev.users.find((u) => u.id === studentId);
-      const next: DemoDatabase = {
-        ...prev,
-        notifications: [
-          {
-            id: `not-${Date.now()}`,
-            user_id: studentId,
-            text: message,
-            read: false,
-            created_at: new Date().toISOString(),
-          },
-          ...(prev.notifications ?? []),
-        ],
-      };
-      return appendAudit(next, currentUser, "Sent reminder", target?.name ?? studentId);
-    });
-  };
-
-  const adjustStudentXp = (studentId: string, delta: number) => {
-    if (currentUser?.role !== "owner") return;
-    setDb((prev) => {
-      const target = prev.users.find((u) => u.id === studentId);
-      const next: DemoDatabase = {
-        ...prev,
-        users: prev.users.map((u) => {
-          if (u.id !== studentId) return u;
-          const nextXp = Math.max(0, u.xp + delta);
-          return { ...u, xp: nextXp, level: getLevelForXp(nextXp) };
-        }),
-      };
-      return appendAudit(
-        next,
-        currentUser,
-        `Adjusted XP (${delta >= 0 ? `+${delta}` : delta})`,
-        target?.name ?? studentId
-      );
-    });
-  };
-
-  const toggleOfflineFile = (fileId: string) => {
-    setOfflineFileIds((prev) => {
-      const next = prev.includes(fileId)
-        ? prev.filter((id) => id !== fileId)
-        : [...prev, fileId];
-      localStorage.setItem(OFFLINE_FILES_KEY, JSON.stringify(next));
-      return next;
-    });
-  };
-
-  const submitAssignment = (fileId: string, fileName: string, uploadUrl: string) => {
+  const removeFileFromOffline = async (fileId: string) => {
     if (!currentUser) return;
-    const now = new Date().toISOString();
-    setDb((prev) => ({
-      ...prev,
-      submissions: [
-        {
-          id: `subm-${Date.now()}`,
-          user_id: currentUser.id,
-          file_id: fileId,
-          file_name: fileName,
-          upload_url: uploadUrl,
-          max_marks: 100,
-          status: "submitted",
-          created_at: now,
-        },
-        ...(prev.submissions ?? []),
-      ],
-    }));
+    await removeOfflineFile(currentUser.id, fileId);
+    setOfflineMeta(listOfflineMeta(currentUser.id));
   };
 
-  const gradeSubmission = (submissionId: string, marks: number, feedback: string) => {
-    const now = new Date().toISOString();
-    setDb((prev) => {
-      const subm = (prev.submissions ?? []).find((s) => s.id === submissionId);
-      const file = subm ? prev.files.find((f) => f.id === subm.file_id) : null;
-      const next: DemoDatabase = {
-        ...prev,
-        submissions: (prev.submissions ?? []).map((s) =>
-          s.id === submissionId
-            ? { ...s, marks, feedback, status: "checked", checked_at: now }
-            : s
-        ),
-        notifications: subm
-          ? [
-              {
-                id: `not-${Date.now()}`,
-                user_id: subm.user_id,
-                text: `Your submission for "${file?.title ?? "Assignment"}" was checked: ${marks}/100.`,
-                read: false,
-                created_at: now,
-              },
-              ...(prev.notifications ?? []),
-            ]
-          : prev.notifications ?? [],
-      };
-      return appendAudit(
-        next,
-        currentUser,
-        `Checked submission (${marks}/100)`,
-        file?.title ?? submissionId
-      );
-    });
+  const toggleOfflineFile = async (fileId: string) => {
+    const file = db.files.find((f) => f.id === fileId);
+    if (!file) return;
+    if (offlineFileIds.includes(fileId)) await removeFileFromOffline(fileId);
+    else await saveFileForOffline(file);
   };
 
-  const markAnnouncementRead = (announcementId: string) => {
+  const markAnnouncementRead = async (announcementId: string) => {
     if (!currentUser) return;
+    const supabase = getSupabaseClient();
+    if (supabase) {
+      await supabase
+        .from("announcement_reads")
+        .upsert(
+          { announcement_id: announcementId, user_id: currentUser.id },
+          { onConflict: "announcement_id,user_id" }
+        );
+    }
     setDb((prev) => ({
       ...prev,
       announcements: prev.announcements.map((a) =>
@@ -977,39 +678,72 @@ export function SchoolProvider({ children }: { children: React.ReactNode }) {
     }));
   };
 
-  const toggleAnnouncementReaction = (announcementId: string, reaction: string) => {
+  const toggleAnnouncementReaction = async (announcementId: string, reaction: string) => {
     if (!currentUser) return;
-    setDb((prev) => {
-      const existing = (prev.announcement_reactions ?? []).some(
-        (r) =>
-          r.announcement_id === announcementId &&
-          r.user_id === currentUser.id &&
-          r.reaction === reaction
-      );
-      return {
-        ...prev,
-        announcement_reactions: existing
-          ? (prev.announcement_reactions ?? []).filter(
-              (r) =>
-                !(
-                  r.announcement_id === announcementId &&
-                  r.user_id === currentUser.id &&
-                  r.reaction === reaction
-                )
-            )
-          : [
-              ...(prev.announcement_reactions ?? []),
-              { announcement_id: announcementId, user_id: currentUser.id, reaction },
-            ],
-      };
-    });
+    const existing = (db.announcement_reactions ?? []).some(
+      (r) =>
+        r.announcement_id === announcementId &&
+        r.user_id === currentUser.id &&
+        r.reaction === reaction
+    );
+    const supabase = getSupabaseClient();
+    if (supabase) {
+      if (existing) {
+        await supabase
+          .from("announcement_reactions")
+          .delete()
+          .eq("announcement_id", announcementId)
+          .eq("user_id", currentUser.id)
+          .eq("reaction", reaction);
+      } else {
+        await supabase.from("announcement_reactions").insert({
+          announcement_id: announcementId,
+          user_id: currentUser.id,
+          reaction,
+        });
+      }
+    }
+    setDb((prev) => ({
+      ...prev,
+      announcement_reactions: existing
+        ? (prev.announcement_reactions ?? []).filter(
+            (r) =>
+              !(
+                r.announcement_id === announcementId &&
+                r.user_id === currentUser.id &&
+                r.reaction === reaction
+              )
+          )
+        : [
+            ...(prev.announcement_reactions ?? []),
+            { announcement_id: announcementId, user_id: currentUser.id, reaction },
+          ],
+    }));
   };
 
-  const markNotificationRead = (notificationId: string) => {
+  const markNotificationRead = async (notificationId: string) => {
+    const supabase = getSupabaseClient();
+    if (supabase) {
+      await supabase.from("notifications").update({ read: true }).eq("id", notificationId);
+    }
     setDb((prev) => ({
       ...prev,
       notifications: (prev.notifications ?? []).map((n) =>
         n.id === notificationId ? { ...n, read: true } : n
+      ),
+    }));
+  };
+
+  const markAllNotificationsRead = async () => {
+    if (!currentUser) return;
+    const supabase = getSupabaseClient();
+    if (supabase) {
+      await supabase.from("notifications").update({ read: true }).eq("user_id", currentUser.id);
+    }
+    setDb((prev) => ({
+      ...prev,
+      notifications: (prev.notifications ?? []).map((n) =>
+        n.user_id === currentUser.id ? { ...n, read: true } : n
       ),
     }));
   };
@@ -1021,66 +755,57 @@ export function SchoolProvider({ children }: { children: React.ReactNode }) {
     return Notification.requestPermission();
   };
 
-  const value: SchoolContextValue = {
-    db,
-    currentUser,
-    isSupabaseMode: isSupabaseConfigured(),
-    darkMode,
-    toggleDarkMode,
-    activeScreen,
-    setActiveScreen,
-    selectedSubjectId,
-    openSubject,
-    selectedCategoryId,
-    openCategory,
-    activeFileId,
-    openFileViewer,
-    closeFileViewer,
-    viewAsAdminClassId,
-    enterViewAsAdmin,
-    exitViewAsAdmin,
-    effectiveAdminClassId,
-    loginAsDemoUser,
-    loginWithCredentials,
-    signupWithClassCode,
-    logout,
-    resetDemoData,
-    getFileProgress,
-    updateFileProgress,
-    markFileCompleted,
-    toggleBookmark,
-    approveStudent,
-    rejectOrBanStudent,
-    createSubject,
-    updateSubject,
-    reorderSubjects,
-    createCategory,
-    uploadFile,
-    bulkUploadFiles,
-    updateFile,
-    duplicateFileToClass,
-    postAnnouncement,
-    setDailyGoal,
-    createClass,
-    deleteClass,
-    assignClassAdmin,
-    removeClassAdmin,
-    moveStudentToClass,
-    updateSchoolSettings,
-    sendReminder,
-    adjustStudentXp,
-    isOnline,
-    offlineFileIds,
-    toggleOfflineFile,
-    submitAssignment,
-    gradeSubmission,
-    markAnnouncementRead,
-    toggleAnnouncementReaction,
-    markNotificationRead,
-    requestPushPermission,
-  };
-
-  return <SchoolContext.Provider value={value}>{children}</SchoolContext.Provider>;
+  return (
+    <SchoolContext.Provider
+      value={{
+        db,
+        leaderboard,
+        currentUser,
+        authLoading,
+        dataLoading,
+        dataError,
+        isSupabaseMode: supabaseMode,
+        demoModeAllowed: demoAllowed,
+        refreshData,
+        activeScreen,
+        setActiveScreen,
+        selectedSubjectId,
+        openSubject,
+        selectedCategoryId,
+        openCategory,
+        activeFileId,
+        openFileViewer,
+        closeFileViewer,
+        viewAsAdminClassId,
+        enterViewAsAdmin,
+        exitViewAsAdmin,
+        effectiveAdminClassId,
+        loginAsDemoUser,
+        ...authActions,
+        resetDemoData,
+        getFileProgress,
+        ...progressActions,
+        toggleBookmark,
+        ...adminActions,
+        bulkUploadFiles,
+        duplicateFileToClass,
+        ...ownerActions,
+        isOnline,
+        offlineMeta,
+        offlineFileIds,
+        saveFileForOffline,
+        removeFileFromOffline,
+        toggleOfflineFile,
+        markAnnouncementRead,
+        toggleAnnouncementReaction,
+        markNotificationRead,
+        markAllNotificationsRead,
+        requestPushPermission,
+      }}
+    >
+      {children}
+    </SchoolContext.Provider>
+  );
 }
 
 export function useSchool() {

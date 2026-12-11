@@ -3,7 +3,7 @@
 import React, { useState } from "react";
 import {
   ArrowRight,
-  BookOpen,
+  Ban,
   CheckCircle2,
   Clock,
   KeyRound,
@@ -17,107 +17,151 @@ export function AuthScreen() {
   const {
     db,
     currentUser,
+    demoModeAllowed,
     loginAsDemoUser,
     loginWithCredentials,
     signupWithClassCode,
+    sendPasswordReset,
     logout,
   } = useSchool();
 
-  const [mode, setMode] = useState<"login" | "signup">("login");
+  const [mode, setMode] = useState<"login" | "signup" | "forgot">("login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [name, setName] = useState("");
   const [studentId, setStudentId] = useState("");
   const [classCode, setClassCode] = useState("");
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [info, setInfo] = useState<string | null>(null);
 
-  // Waiting for approval screen (Screen 1)
-  if (currentUser && currentUser.status === "pending") {
-    const cls = db.classes.find((c) => c.id === currentUser.class_id);
+  if (currentUser && currentUser.status === "banned") {
     return (
-      <div className="min-h-screen flex items-center justify-center p-4 bg-[var(--bg-page)]">
-        <div className="sg-card w-full max-w-md p-7 sm:p-8 text-center space-y-5">
-          <div className="w-16 h-16 mx-auto rounded-2xl bg-[#FFF1CC] text-[#85600A] flex items-center justify-center">
-            <Clock className="w-8 h-8" />
+      <div className="min-h-screen flex items-center justify-center p-5">
+        <div className="glass w-full max-w-md p-7 text-center space-y-5">
+          <div className="w-16 h-16 mx-auto rounded-2xl bg-[#FCA5A5]/15 text-[var(--danger)] flex items-center justify-center">
+            <Ban className="w-8 h-8" />
           </div>
           <div className="space-y-2">
-            <h1 className="text-2xl font-extrabold tracking-tight">Waiting for Approval</h1>
-            <p className="text-sm text-[var(--text-secondary)] leading-relaxed">
-              Hi <span className="font-bold text-[var(--text-main)]">{currentUser.name}</span>, your
-              request to join <span className="font-bold text-[var(--text-main)]">{cls?.name ?? "your class"}</span>{" "}
-              has been sent. Your Class Admin or School Owner will approve your account shortly.
+            <h1 className="font-display text-2xl font-bold">Account Suspended</h1>
+            <p className="text-[14px] text-[var(--muted)]">
+              Your access to {db.settings.school_name} has been suspended by an administrator.
             </p>
           </div>
-          <div className="rounded-2xl bg-[var(--bg-subtle)] p-4 text-left text-xs text-[var(--text-secondary)] space-y-1">
-            <p className="font-bold text-[var(--text-main)]">Account Details</p>
-            <p>Email: {currentUser.email}</p>
-            {currentUser.student_id && <p>Student ID: {currentUser.student_id}</p>}
-            <p>Status: Pending Admin Approval</p>
-          </div>
-          <div className="pt-2 flex flex-col gap-2">
-            <button
-              onClick={logout}
-              className="sg-touch w-full rounded-xl border border-[var(--border-card)] text-sm font-bold text-[var(--text-main)] hover:bg-[var(--bg-subtle)] flex items-center justify-center gap-2"
-            >
-              <LogOut className="w-4 h-4" />
-              Back to Sign In
-            </button>
-          </div>
+          <button
+            onClick={() => void logout()}
+            className="btn-secondary w-full flex items-center justify-center gap-2 text-sm"
+          >
+            <LogOut className="w-4 h-4" />
+            Sign Out
+          </button>
         </div>
       </div>
     );
   }
 
-  const handleSubmit = (e: React.FormEvent) => {
+  if (currentUser && currentUser.status === "pending") {
+    const cls = db.classes.find((c) => c.id === currentUser.class_id);
+    return (
+      <div className="min-h-screen flex items-center justify-center p-5">
+        <div className="glass w-full max-w-md p-7 text-center space-y-5">
+          <div className="w-16 h-16 mx-auto rounded-2xl bg-[#FCD34D]/15 text-[var(--warning)] flex items-center justify-center">
+            <Clock className="w-8 h-8" />
+          </div>
+          <div className="space-y-2">
+            <h1 className="font-display text-2xl font-bold">Waiting for Approval</h1>
+            <p className="text-[14px] text-[var(--muted)] leading-relaxed">
+              Hi <span className="font-bold text-[var(--text)]">{currentUser.name}</span>, your
+              request to join{" "}
+              <span className="font-bold text-[var(--text)]">
+                {cls?.name ?? "your class"}
+              </span>{" "}
+              has been sent. Your Class Admin or School Owner will approve your account shortly.
+            </p>
+          </div>
+          <div className="rounded-2xl bg-white/5 border border-[var(--divider)] p-4 text-left text-xs text-[var(--muted)] space-y-1">
+            <p className="font-bold text-[var(--text)]">Account Details</p>
+            <p>Email: {currentUser.email}</p>
+            {currentUser.student_id && <p>Student ID: {currentUser.student_id}</p>}
+            <p>Status: Pending Admin Approval</p>
+          </div>
+          <button
+            onClick={() => void logout()}
+            className="btn-secondary w-full flex items-center justify-center gap-2 text-sm"
+          >
+            <LogOut className="w-4 h-4" />
+            Back to Sign In
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    if (mode === "login") {
-      const res = loginWithCredentials(email);
-      if (!res.ok) setError(res.error ?? "Unable to sign in.");
-    } else {
-      if (!name.trim() || !email.trim() || !classCode.trim()) {
-        setError("Please enter your full name, email, and class code.");
-        return;
+    setInfo(null);
+    setLoading(true);
+    try {
+      if (mode === "login") {
+        const res = await loginWithCredentials(email, password);
+        if (!res.ok) setError(res.error ?? "Unable to sign in.");
+      } else if (mode === "signup") {
+        if (!name.trim() || !email.trim() || !classCode.trim() || password.length < 6) {
+          setError("Enter your name, email, class code, and a password (6+ characters).");
+          setLoading(false);
+          return;
+        }
+        const res = await signupWithClassCode({
+          name,
+          email,
+          password,
+          studentId,
+          classCode,
+        });
+        if (!res.ok) setError(res.error ?? "Unable to sign up.");
+        else if (res.message) {
+          setInfo(res.message);
+          setMode("login");
+        }
+      } else {
+        const res = await sendPasswordReset(email);
+        if (!res.ok) setError(res.error ?? "Could not send reset email.");
+        else setInfo(res.message ?? "Password reset email sent.");
       }
-      const res = signupWithClassCode({
-        name,
-        email,
-        studentId,
-        classCode,
-      });
-      if (!res.ok) setError(res.error ?? "Unable to sign up.");
+    } finally {
+      setLoading(false);
     }
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center p-4 sm:p-6 bg-[var(--bg-page)]">
+    <div className="min-h-screen flex items-center justify-center p-5">
       <div className="w-full max-w-md space-y-5">
-        {/* Splash Header */}
-        <div className="text-center space-y-2">
-          <div className="w-14 h-14 mx-auto rounded-2xl bg-[var(--accent-primary)] text-white flex items-center justify-center shadow-sm">
-            <BookOpen className="w-7 h-7" />
-          </div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-[var(--text-main)]">
+        <div className="text-center space-y-1.5">
+          <h1 className="font-display text-[28px] font-bold text-[var(--accent)]">
             {db.settings.school_name}
           </h1>
-          <p className="text-sm text-[var(--text-secondary)]">
+          <p className="text-[14px] text-[var(--muted)]">
             Private study hub for students, class admins, and school leadership.
           </p>
         </div>
 
-        {/* Auth Card */}
-        <div className="sg-card p-6 sm:p-7 space-y-5">
-          <div className="grid grid-cols-2 p-1 rounded-xl bg-[var(--bg-subtle)]">
+        <div className="glass p-6 space-y-5">
+          <div className="grid grid-cols-2 p-1 rounded-xl bg-white/5 border border-[var(--divider)]">
             <button
               type="button"
               onClick={() => {
                 setMode("login");
                 setError(null);
+                setInfo(null);
               }}
-              className={`sg-touch rounded-lg text-sm font-bold transition-colors ${
-                mode === "login"
-                  ? "bg-[var(--bg-card)] text-[var(--text-main)] shadow-xs"
-                  : "text-[var(--text-secondary)]"
+              style={
+                mode === "login" || mode === "forgot"
+                  ? { background: "rgba(139,124,255,0.45)", color: "#F4F6FF" }
+                  : undefined
+              }
+              className={`sg-touch rounded-lg text-[13px] font-bold transition-colors ${
+                mode === "login" || mode === "forgot" ? "" : "text-[var(--muted)]"
               }`}
             >
               Sign In
@@ -127,11 +171,15 @@ export function AuthScreen() {
               onClick={() => {
                 setMode("signup");
                 setError(null);
+                setInfo(null);
               }}
-              className={`sg-touch rounded-lg text-sm font-bold transition-colors ${
+              style={
                 mode === "signup"
-                  ? "bg-[var(--bg-card)] text-[var(--text-main)] shadow-xs"
-                  : "text-[var(--text-secondary)]"
+                  ? { background: "rgba(139,124,255,0.45)", color: "#F4F6FF" }
+                  : undefined
+              }
+              className={`sg-touch rounded-lg text-[13px] font-bold transition-colors ${
+                mode === "signup" ? "" : "text-[var(--muted)]"
               }`}
             >
               Join with Code
@@ -139,8 +187,17 @@ export function AuthScreen() {
           </div>
 
           {error && (
-            <div className="rounded-xl bg-[var(--status-warning-bg)] text-[var(--status-warning)] px-4 py-3 text-xs font-bold">
+            <div
+              role="alert"
+              className="rounded-xl bg-[#FCA5A5]/15 border border-[#FCA5A5]/30 text-[var(--danger)] px-4 py-3 text-xs font-bold"
+            >
               {error}
+            </div>
+          )}
+
+          {info && (
+            <div className="rounded-xl bg-[#6EE7B7]/15 border border-[#6EE7B7]/30 text-[var(--success)] px-4 py-3 text-xs font-bold">
+              {info}
             </div>
           )}
 
@@ -148,7 +205,7 @@ export function AuthScreen() {
             {mode === "signup" && (
               <>
                 <div className="space-y-1.5">
-                  <label className="block text-xs font-bold text-[var(--text-secondary)]">
+                  <label className="block text-[12px] font-bold text-[var(--muted)]">
                     Full Name
                   </label>
                   <input
@@ -156,13 +213,13 @@ export function AuthScreen() {
                     required
                     value={name}
                     onChange={(e) => setName(e.target.value)}
-                    placeholder="e.g. Maya Lin"
-                    className="w-full sg-touch px-3.5 rounded-xl border border-[var(--border-card)] bg-[var(--bg-page)] text-sm font-medium focus:outline-2 focus:outline-[var(--accent-primary)]"
+                    placeholder="e.g. Aisha Khan"
+                    className="glass-input w-full px-3.5 text-[14px]"
                   />
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div className="space-y-1.5">
-                    <label className="block text-xs font-bold text-[var(--text-secondary)]">
+                    <label className="block text-[12px] font-bold text-[var(--muted)]">
                       Class Code
                     </label>
                     <input
@@ -171,11 +228,11 @@ export function AuthScreen() {
                       value={classCode}
                       onChange={(e) => setClassCode(e.target.value)}
                       placeholder="GALAXY10A"
-                      className="w-full sg-touch px-3.5 rounded-xl border border-[var(--border-card)] bg-[var(--bg-page)] text-sm font-bold uppercase focus:outline-2 focus:outline-[var(--accent-primary)]"
+                      className="glass-input w-full px-3.5 text-[14px] font-bold uppercase"
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <label className="block text-xs font-bold text-[var(--text-secondary)]">
+                    <label className="block text-[12px] font-bold text-[var(--muted)]">
                       Student ID (Optional)
                     </label>
                     <input
@@ -183,7 +240,7 @@ export function AuthScreen() {
                       value={studentId}
                       onChange={(e) => setStudentId(e.target.value)}
                       placeholder="SG-130"
-                      className="w-full sg-touch px-3.5 rounded-xl border border-[var(--border-card)] bg-[var(--bg-page)] text-sm font-medium focus:outline-2 focus:outline-[var(--accent-primary)]"
+                      className="glass-input w-full px-3.5 text-[14px]"
                     />
                   </div>
                 </div>
@@ -191,7 +248,7 @@ export function AuthScreen() {
             )}
 
             <div className="space-y-1.5">
-              <label className="block text-xs font-bold text-[var(--text-secondary)]">
+              <label className="block text-[12px] font-bold text-[var(--muted)]">
                 School Email
               </label>
               <input
@@ -200,91 +257,127 @@ export function AuthScreen() {
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="you@schoolgalaxy.edu"
-                className="w-full sg-touch px-3.5 rounded-xl border border-[var(--border-card)] bg-[var(--bg-page)] text-sm font-medium focus:outline-2 focus:outline-[var(--accent-primary)]"
+                className="glass-input w-full px-3.5 text-[14px]"
               />
             </div>
 
-            <div className="space-y-1.5">
-              <label className="block text-xs font-bold text-[var(--text-secondary)]">
-                Password
-              </label>
-              <input
-                type="password"
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••"
-                className="w-full sg-touch px-3.5 px-3.5 rounded-xl border border-[var(--border-card)] bg-[var(--bg-page)] text-sm font-medium focus:outline-2 focus:outline-[var(--accent-primary)]"
-              />
-            </div>
+            {mode !== "forgot" && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label className="block text-[12px] font-bold text-[var(--muted)]">
+                    Password
+                  </label>
+                  {mode === "login" && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMode("forgot");
+                        setError(null);
+                        setInfo(null);
+                      }}
+                      className="text-[12px] font-bold text-[var(--accent)] hover:underline"
+                    >
+                      Forgot password?
+                    </button>
+                  )}
+                </div>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="••••••••"
+                  className="glass-input w-full px-3.5 text-[14px]"
+                />
+              </div>
+            )}
 
             <button
               type="submit"
-              className="sg-touch w-full rounded-xl bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-white text-sm font-bold flex items-center justify-center gap-2 transition-colors"
+              disabled={loading}
+              className="btn-primary w-full text-[14px] flex items-center justify-center gap-2 disabled:opacity-60"
             >
-              {mode === "login" ? "Sign In" : "Request Class Access"}
+              {loading
+                ? "Please wait..."
+                : mode === "login"
+                ? "Sign In"
+                : mode === "signup"
+                ? "Request Class Access"
+                : "Send Password Reset Link"}
               <ArrowRight className="w-4 h-4" />
             </button>
+
+            {mode === "forgot" && (
+              <button
+                type="button"
+                onClick={() => setMode("login")}
+                className="w-full text-[12px] font-bold text-[var(--muted)] hover:text-[var(--text)]"
+              >
+                Back to Sign In
+              </button>
+            )}
           </form>
         </div>
 
-        {/* Demo Mode Quick Switcher */}
-        <div className="sg-card p-5 space-y-3">
-          <div className="flex items-center justify-between">
-            <p className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
-              Demo Accounts (Seed Data)
-            </p>
-            <span className="text-[11px] font-semibold text-[var(--accent-primary)]">
-              Code: GALAXY10A
-            </span>
+        {demoModeAllowed && (
+          <div className="glass p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-[var(--muted)]">
+                Demo Accounts (Local Preview)
+              </p>
+              <span className="text-[11px] font-bold text-[var(--accent)]">
+                Code: GALAXY10A
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => loginAsDemoUser("usr-student-1")}
+                className="glass glass-interactive px-3 py-2.5 text-left flex items-center gap-2.5"
+              >
+                <CheckCircle2 className="w-4 h-4 text-[var(--success)] shrink-0" />
+                <div className="min-w-0">
+                  <p className="text-xs font-bold truncate">Maya Lin</p>
+                  <p className="text-[11px] text-[var(--muted)]">Student (10A)</p>
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => loginAsDemoUser("usr-admin-10a")}
+                className="glass glass-interactive px-3 py-2.5 text-left flex items-center gap-2.5"
+              >
+                <UserCheck className="w-4 h-4 text-[var(--accent)] shrink-0" />
+                <div className="min-w-0">
+                  <p className="text-xs font-bold truncate">Zara Khan</p>
+                  <p className="text-[11px] text-[var(--muted)]">Class Admin (10A)</p>
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => loginAsDemoUser("usr-owner")}
+                className="glass glass-interactive px-3 py-2.5 text-left flex items-center gap-2.5"
+              >
+                <ShieldCheck className="w-4 h-4 text-[var(--accent-2)] shrink-0" />
+                <div className="min-w-0">
+                  <p className="text-xs font-bold truncate">Aarav Mehta</p>
+                  <p className="text-[11px] text-[var(--muted)]">Owner (Full School)</p>
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => loginAsDemoUser("usr-student-pending")}
+                className="glass glass-interactive px-3 py-2.5 text-left flex items-center gap-2.5"
+              >
+                <KeyRound className="w-4 h-4 text-[var(--warning)] shrink-0" />
+                <div className="min-w-0">
+                  <p className="text-xs font-bold truncate">Nadia Patel</p>
+                  <p className="text-[11px] text-[var(--muted)]">Pending Approval</p>
+                </div>
+              </button>
+            </div>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() => loginAsDemoUser("usr-student-1")}
-              className="sg-touch px-3 py-2.5 rounded-xl border border-[var(--border-card)] hover:bg-[var(--bg-subtle)] text-left flex items-center gap-2.5"
-            >
-              <CheckCircle2 className="w-4 h-4 text-[var(--status-success)] shrink-0" />
-              <div className="min-w-0">
-                <p className="text-xs font-bold truncate">Maya Lin</p>
-                <p className="text-[11px] text-[var(--text-secondary)]">Student (10A)</p>
-              </div>
-            </button>
-            <button
-              type="button"
-              onClick={() => loginAsDemoUser("usr-admin-10a")}
-              className="sg-touch px-3 py-2.5 rounded-xl border border-[var(--border-card)] hover:bg-[var(--bg-subtle)] text-left flex items-center gap-2.5"
-            >
-              <UserCheck className="w-4 h-4 text-[var(--accent-primary)] shrink-0" />
-              <div className="min-w-0">
-                <p className="text-xs font-bold truncate">Zara Khan</p>
-                <p className="text-[11px] text-[var(--text-secondary)]">Class Admin (10A)</p>
-              </div>
-            </button>
-            <button
-              type="button"
-              onClick={() => loginAsDemoUser("usr-owner")}
-              className="sg-touch px-3 py-2.5 rounded-xl border border-[var(--border-card)] hover:bg-[var(--bg-subtle)] text-left flex items-center gap-2.5"
-            >
-              <ShieldCheck className="w-4 h-4 text-[#2B3FB8] shrink-0" />
-              <div className="min-w-0">
-                <p className="text-xs font-bold truncate">Aarav Mehta</p>
-                <p className="text-[11px] text-[var(--text-secondary)]">Owner (Full School)</p>
-              </div>
-            </button>
-            <button
-              type="button"
-              onClick={() => loginAsDemoUser("usr-student-pending")}
-              className="sg-touch px-3 py-2.5 rounded-xl border border-[var(--border-card)] hover:bg-[var(--bg-subtle)] text-left flex items-center gap-2.5"
-            >
-              <KeyRound className="w-4 h-4 text-[#85600A] shrink-0" />
-              <div className="min-w-0">
-                <p className="text-xs font-bold truncate">Nadia Patel</p>
-                <p className="text-[11px] text-[var(--text-secondary)]">Pending Approval</p>
-              </div>
-            </button>
-          </div>
-        </div>
+        )}
       </div>
     </div>
   );

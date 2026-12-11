@@ -41,6 +41,7 @@ export interface SchoolClass {
   id: string;
   name: string;
   code: string;
+  code_active?: boolean;
   created_at: string;
 }
 
@@ -103,8 +104,21 @@ export interface StudyFile {
   order: number;
   uploaded_by: string;
   created_at: string;
+  file_size?: number;
+  mime_type?: string;
   /** Optional demo pages for built-in PDF viewer when no external PDF URL is provided */
   demo_pages?: string[];
+}
+
+export interface LeaderboardEntry {
+  user_id: string;
+  name: string;
+  avatar?: string;
+  class_id: string | null;
+  xp: number;
+  level: UserLevel;
+  streak: number;
+  is_me: boolean;
 }
 
 export type ProgressStatus = "not_started" | "opened" | "completed";

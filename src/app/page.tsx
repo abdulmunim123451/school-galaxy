@@ -24,7 +24,17 @@ import {
 } from "@/components/screens/SecondaryTabs";
 
 function SchoolAppContent() {
-  const { currentUser, activeScreen } = useSchool();
+  const { currentUser, authLoading, activeScreen } = useSchool();
+
+  if (authLoading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center">
+        <div className="glass px-6 py-5 text-sm font-bold text-[var(--muted)]">
+          Loading School Galaxy...
+        </div>
+      </div>
+    );
+  }
 
   if (!currentUser || currentUser.status !== "active") {
     return <AuthScreen />;

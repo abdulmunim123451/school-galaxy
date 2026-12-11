@@ -1,28 +1,35 @@
 "use client";
 
-import React from "react";
+import React, { useState } from "react";
 import {
+  Bell,
   BookOpen,
+  ClipboardCheck,
+  Eye,
   Home,
   LayoutDashboard,
-  Newspaper,
+  LineChart,
+  LogOut,
+  MoreHorizontal,
+  RefreshCw,
+  Settings,
   Shield,
   SlidersHorizontal,
   Trophy,
   User as UserIcon,
-  LogOut,
-  Moon,
-  Sun,
-  Eye,
-  X,
-  BarChart3,
   Users,
-  ClipboardCheck,
-  LineChart,
   WifiOff,
+  X,
 } from "lucide-react";
 import { useSchool } from "@/context/SchoolContext";
 import { AppScreen } from "@/types/school";
+
+interface NavItem {
+  id: AppScreen;
+  label: string;
+  icon: React.ReactNode;
+  badge?: number;
+}
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const {
@@ -32,17 +39,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     setActiveScreen,
     viewAsAdminClassId,
     exitViewAsAdmin,
-    darkMode,
-    toggleDarkMode,
     logout,
     isOnline,
+    dataError,
+    dataLoading,
+    refreshData,
   } = useSchool();
+
+  const [moreOpen, setMoreOpen] = useState(false);
 
   if (!currentUser) return <>{children}</>;
 
   const isOwner = currentUser.role === "owner";
-  const isAdmin = currentUser.role === "class_admin" || isOwner;
-  const userClass = db.classes.find((c) => c.id === currentUser.class_id);
+  const isAdmin = currentUser.role === "class_admin";
   const impersonatedClass = viewAsAdminClassId
     ? db.classes.find((c) => c.id === viewAsAdminClassId)
     : null;
@@ -53,274 +62,249 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       !a.read_by.includes(currentUser.id)
   ).length;
 
-  const studentNav: Array<{ id: AppScreen; label: string; icon: React.ReactNode; badge?: number }> = [
-    { id: "home", label: "Home", icon: <Home className="w-5 h-5" /> },
-    { id: "library", label: "Library", icon: <BookOpen className="w-5 h-5" /> },
-    { id: "ranking", label: "Ranking", icon: <Trophy className="w-5 h-5" /> },
-    { id: "news", label: "News", icon: <Newspaper className="w-5 h-5" />, badge: unreadCount },
-    { id: "profile", label: "Profile", icon: <UserIcon className="w-5 h-5" /> },
+  const studentTabs: NavItem[] = [
+    { id: "home", label: "Home", icon: <Home className="w-6 h-6" strokeWidth={1.8} /> },
+    { id: "library", label: "Library", icon: <BookOpen className="w-6 h-6" strokeWidth={1.8} /> },
+    { id: "ranking", label: "Ranking", icon: <Trophy className="w-6 h-6" strokeWidth={1.8} /> },
+    { id: "news", label: "News", icon: <Bell className="w-6 h-6" strokeWidth={1.8} />, badge: unreadCount },
+    { id: "profile", label: "Profile", icon: <UserIcon className="w-6 h-6" strokeWidth={1.8} /> },
   ];
 
-  const adminNav: Array<{ id: AppScreen; label: string; icon: React.ReactNode }> = [
-    { id: "admin_dashboard", label: "Admin Dashboard", icon: <LayoutDashboard className="w-5 h-5" /> },
-    { id: "admin_subjects", label: "Subjects & Files", icon: <SlidersHorizontal className="w-5 h-5" /> },
-    { id: "admin_students", label: "Student Performance", icon: <Users className="w-5 h-5" /> },
-    { id: "admin_submissions", label: "Submissions & Stats", icon: <ClipboardCheck className="w-5 h-5" /> },
+  const adminTabs: NavItem[] = [
+    { id: "admin_dashboard", label: "Home", icon: <LayoutDashboard className="w-6 h-6" strokeWidth={1.8} /> },
+    { id: "admin_subjects", label: "Subjects", icon: <SlidersHorizontal className="w-6 h-6" strokeWidth={1.8} /> },
+    { id: "admin_students", label: "Students", icon: <Users className="w-6 h-6" strokeWidth={1.8} /> },
+    { id: "news", label: "Announce", icon: <Bell className="w-6 h-6" strokeWidth={1.8} />, badge: unreadCount },
   ];
 
-  const isLibraryActive =
-    activeScreen === "library" || activeScreen === "subject" || activeScreen === "category";
+  const ownerTabs: NavItem[] = [
+    { id: "owner_control", label: "Classes", icon: <Shield className="w-6 h-6" strokeWidth={1.8} /> },
+    { id: "owner_analytics", label: "Analytics", icon: <LineChart className="w-6 h-6" strokeWidth={1.8} /> },
+    { id: "news", label: "Announce", icon: <Bell className="w-6 h-6" strokeWidth={1.8} />, badge: unreadCount },
+    { id: "admin_students", label: "Users", icon: <Users className="w-6 h-6" strokeWidth={1.8} /> },
+    { id: "profile", label: "Settings", icon: <Settings className="w-6 h-6" strokeWidth={1.8} /> },
+  ];
+
+  const desktopNav: NavItem[] = isOwner
+    ? viewAsAdminClassId
+      ? [
+          ...adminTabs,
+          { id: "admin_submissions", label: "Grading", icon: <ClipboardCheck className="w-5 h-5" strokeWidth={1.8} /> },
+          { id: "owner_control", label: "Control Center", icon: <Shield className="w-5 h-5" strokeWidth={1.8} /> },
+        ]
+      : [
+          ...ownerTabs,
+          { id: "home", label: "Student Home", icon: <Home className="w-5 h-5" strokeWidth={1.8} /> },
+          { id: "library", label: "Library", icon: <BookOpen className="w-5 h-5" strokeWidth={1.8} /> },
+        ]
+    : isAdmin
+    ? [
+        ...adminTabs,
+        { id: "admin_submissions", label: "Grading", icon: <ClipboardCheck className="w-5 h-5" strokeWidth={1.8} /> },
+        { id: "library", label: "Library", icon: <BookOpen className="w-5 h-5" strokeWidth={1.8} /> },
+        { id: "profile", label: "Profile", icon: <UserIcon className="w-5 h-5" strokeWidth={1.8} /> },
+      ]
+    : studentTabs;
+
+  const isActive = (id: AppScreen) => {
+    if (id === "library") {
+      return activeScreen === "library" || activeScreen === "subject" || activeScreen === "category";
+    }
+    return activeScreen === id;
+  };
 
   return (
-    <div className="min-h-screen flex flex-col md:flex-row bg-[var(--bg-page)] text-[var(--text-main)]">
-      {/* Desktop Left Sidebar */}
-      <aside className="hidden md:flex md:w-64 md:flex-col md:fixed md:inset-y-0 bg-[var(--bg-card)] border-r border-[var(--border-card)] z-30">
-        <div className="p-5 border-b border-[var(--border-card)] flex items-center justify-between">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-xl bg-[var(--accent-primary)] text-white flex items-center justify-center font-extrabold text-sm shrink-0">
-              SG
-            </div>
-            <div className="min-w-0">
-              <p className="font-bold text-sm truncate">{db.settings.school_name}</p>
-              <p className="text-xs text-[var(--text-secondary)] truncate">
-                {userClass ? userClass.name : "All Classes"}
-              </p>
-            </div>
-          </div>
+    <div className="min-h-screen flex flex-col md:flex-row text-[var(--text)]">
+      {/* Desktop Floating Glass Sidebar (left 16, top 16, bottom 16, width 230, radius 22) */}
+      <aside
+        aria-label="Desktop Navigation"
+        style={{ borderRadius: "var(--radius-hero)" }}
+        className="hidden md:flex md:flex-col fixed left-4 top-4 bottom-4 w-[230px] glass p-4 z-30"
+      >
+        <div className="px-2 pt-1 pb-5">
+          <p className="font-display text-[20px] font-bold text-[var(--accent)] truncate">
+            {db.settings.school_name}
+          </p>
         </div>
 
-        <nav className="flex-1 p-3 space-y-6 overflow-y-auto">
-          <div>
-            <p className="px-3 mb-2 text-[11px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
-              Study
-            </p>
-            <div className="space-y-1">
-              {studentNav.map((item) => {
-                const active =
-                  item.id === "library" ? isLibraryActive : activeScreen === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    onClick={() => setActiveScreen(item.id)}
-                    className={`w-full sg-touch flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-semibold transition-colors ${
-                      active
-                        ? "bg-[var(--accent-primary)] text-white"
-                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-main)]"
-                    }`}
-                  >
-                    <span className="flex items-center gap-3">
-                      {item.icon}
-                      {item.label}
-                    </span>
-                    {item.badge ? (
-                      <span
-                        className={`text-xs font-bold px-2 py-0.5 rounded-full ${
-                          active
-                            ? "bg-white/20 text-white"
-                            : "bg-[var(--status-warning-bg)] text-[var(--status-warning)]"
-                        }`}
-                      >
-                        {item.badge}
-                      </span>
-                    ) : null}
-                  </button>
-                );
-              })}
+        <nav className="flex-1 space-y-1 overflow-y-auto">
+          {desktopNav.map((item) => {
+            const active = isActive(item.id);
+            return (
               <button
-                onClick={() => setActiveScreen("progress")}
-                className={`w-full sg-touch flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition-colors ${
-                  activeScreen === "progress"
-                    ? "bg-[var(--accent-primary)] text-white"
-                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-main)]"
+                key={item.id}
+                onClick={() => setActiveScreen(item.id)}
+                style={
+                  active
+                    ? { background: "rgba(139,124,255,0.35)", color: "#F4F6FF" }
+                    : undefined
+                }
+                className={`w-full sg-touch flex items-center justify-between px-3 py-2.5 rounded-xl text-[14px] font-medium transition-colors ${
+                  active ? "font-semibold" : "text-[var(--muted)] hover:text-[var(--text)] hover:bg-white/5"
                 }`}
               >
-                <BarChart3 className="w-5 h-5" />
-                My Progress
+                <span className="flex items-center gap-3 min-w-0">
+                  <span className="w-5 h-5 flex items-center justify-center shrink-0">
+                    {item.icon}
+                  </span>
+                  <span className="truncate">{item.label}</span>
+                </span>
+                {item.badge ? (
+                  <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-[#5EE1F5]/20 text-[var(--accent)]">
+                    {item.badge}
+                  </span>
+                ) : null}
               </button>
-            </div>
-          </div>
-
-          {isAdmin && (
-            <div>
-              <p className="px-3 mb-2 text-[11px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
-                Class Admin
-              </p>
-              <div className="space-y-1">
-                {adminNav.map((item) => {
-                  const active = activeScreen === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      onClick={() => setActiveScreen(item.id)}
-                      className={`w-full sg-touch flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition-colors ${
-                        active
-                          ? "bg-[var(--accent-primary)] text-white"
-                          : "text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-main)]"
-                      }`}
-                    >
-                      {item.icon}
-                      {item.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          {isOwner && (
-            <div>
-              <p className="px-3 mb-2 text-[11px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
-                Owner
-              </p>
-              <div className="space-y-1">
-                <button
-                  onClick={() => setActiveScreen("owner_control")}
-                  className={`w-full sg-touch flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition-colors ${
-                    activeScreen === "owner_control"
-                      ? "bg-[var(--accent-primary)] text-white"
-                      : "text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-main)]"
-                  }`}
-                >
-                  <Shield className="w-5 h-5" />
-                  Control Center
-                </button>
-                <button
-                  onClick={() => setActiveScreen("owner_analytics")}
-                  className={`w-full sg-touch flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition-colors ${
-                    activeScreen === "owner_analytics"
-                      ? "bg-[var(--accent-primary)] text-white"
-                      : "text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-main)]"
-                  }`}
-                >
-                  <LineChart className="w-5 h-5" />
-                  Analytics & Audit
-                </button>
-              </div>
-            </div>
-          )}
+            );
+          })}
         </nav>
 
-        <div className="p-3 border-t border-[var(--border-card)] space-y-2">
-          <div className="flex items-center justify-between px-2">
-            <button
-              onClick={toggleDarkMode}
-              className="sg-touch flex items-center gap-2 text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-main)] px-2 rounded-lg"
-            >
-              {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-              {darkMode ? "Light Mode" : "Dark Mode"}
-            </button>
-            <button
-              onClick={logout}
-              className="sg-touch flex items-center gap-1.5 text-xs font-semibold text-[var(--status-warning)] hover:opacity-80 px-2 rounded-lg"
-            >
-              <LogOut className="w-4 h-4" />
-              Sign out
-            </button>
-          </div>
+        <div className="pt-3 border-t border-[var(--divider)]">
+          <button
+            onClick={() => void logout()}
+            className="w-full sg-touch flex items-center gap-2.5 px-3 py-2 rounded-xl text-[13px] font-semibold text-[var(--danger)] hover:bg-white/5"
+          >
+            <LogOut className="w-4 h-4" strokeWidth={1.8} />
+            Sign out
+          </button>
         </div>
       </aside>
 
-      {/* Main Content Area */}
-      <div className="flex-1 md:pl-64 flex flex-col min-h-screen pb-24 md:pb-8">
-        {/* Mobile Top Bar */}
-        <header className="md:hidden sticky top-0 z-20 bg-[var(--bg-card)]/95 backdrop-blur border-b border-[var(--border-card)] px-4 py-3 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-[var(--accent-primary)] text-white flex items-center justify-center font-extrabold text-xs shrink-0">
-              SG
-            </div>
-            <div className="min-w-0">
-              <p className="font-bold text-sm truncate">{db.settings.school_name}</p>
-              <p className="text-[11px] text-[var(--text-secondary)] truncate">
-                {userClass?.name ?? "School"}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-1.5">
-            {isAdmin && (
-              <button
-                onClick={() =>
-                  setActiveScreen(
-                    activeScreen === "admin_dashboard" ? "admin_subjects" : "admin_dashboard"
-                  )
-                }
-                className={`px-3 py-2 rounded-xl text-xs font-bold border transition-colors ${
-                  activeScreen === "admin_dashboard" || activeScreen === "admin_subjects"
-                    ? "bg-[var(--accent-primary)] text-white border-[var(--accent-primary)]"
-                    : "bg-[var(--bg-subtle)] text-[var(--text-main)] border-[var(--border-card)]"
-                }`}
-              >
-                Admin
-              </button>
-            )}
-            {isOwner && (
-              <button
-                onClick={() => setActiveScreen("owner_control")}
-                className={`px-3 py-2 rounded-xl text-xs font-bold border transition-colors ${
-                  activeScreen === "owner_control"
-                    ? "bg-[var(--accent-primary)] text-white border-[var(--accent-primary)]"
-                    : "bg-[var(--bg-subtle)] text-[var(--text-main)] border-[var(--border-card)]"
-                }`}
-              >
-                Owner
-              </button>
-            )}
-          </div>
-        </header>
-
-        {/* Offline Mode Banner */}
+      {/* Main Content */}
+      <div className="flex-1 md:pl-[262px] flex flex-col min-h-screen pb-[104px] md:pb-10">
         {!isOnline && (
-          <div className="bg-[#FFF1CC] text-[#85600A] px-4 py-2 flex items-center justify-center gap-2 text-xs font-bold">
+          <div className="mx-4 mt-3 glass px-4 py-2.5 flex items-center justify-center gap-2 text-xs font-bold text-[var(--warning)]">
             <WifiOff className="w-4 h-4 shrink-0" />
-            Offline Mode — Viewing cached & offline-saved materials
+            Offline Mode — Viewing cached materials
           </div>
         )}
 
-        {/* Owner "View as admin" active banner */}
         {impersonatedClass && (
-          <div className="bg-[var(--accent-primary)] text-white px-4 py-2.5 flex items-center justify-between gap-3 text-sm font-semibold">
-            <div className="flex items-center gap-2">
+          <div className="mx-4 sm:mx-6 mt-4 glass px-4 py-2.5 flex items-center justify-between gap-3 text-xs sm:text-sm">
+            <div className="flex items-center gap-2 text-[var(--accent)] font-bold min-w-0">
               <Eye className="w-4 h-4 shrink-0" />
-              <span>Viewing as Class Admin — {impersonatedClass.name}</span>
+              <span className="truncate">Viewing as Class Admin — {impersonatedClass.name}</span>
             </div>
             <button
               onClick={exitViewAsAdmin}
-              className="flex items-center gap-1 bg-white/20 hover:bg-white/30 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors"
+              className="btn-secondary px-3 py-1.5 text-xs flex items-center gap-1 min-h-[36px]"
             >
               <X className="w-3.5 h-3.5" />
-              Exit View
+              Exit
             </button>
           </div>
         )}
 
-        <main className="flex-1 w-full max-w-5xl mx-auto px-4 sm:px-6 py-5 sm:py-7">
+        {dataError && (
+          <div
+            role="alert"
+            className="mx-4 sm:mx-6 mt-4 glass px-4 py-2.5 flex items-center justify-between gap-2 text-xs font-bold text-[var(--danger)]"
+          >
+            <span>{dataError}</span>
+            <button
+              onClick={() => void refreshData()}
+              disabled={dataLoading}
+              className="inline-flex items-center gap-1 underline shrink-0"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${dataLoading ? "animate-spin" : ""}`} />
+              Retry
+            </button>
+          </div>
+        )}
+
+        <main className="flex-1 w-full max-w-[1100px] mx-auto px-5 md:px-7 pt-5 md:pt-7">
           {children}
         </main>
       </div>
 
-      {/* Mobile Bottom Tab Bar */}
+      {/* Mobile Admin "More" Bottom Sheet */}
+      {moreOpen && isAdmin && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="md:hidden fixed inset-0 z-40 bg-black/50 flex items-end p-3 pb-[92px]"
+          onClick={() => setMoreOpen(false)}
+        >
+          <div
+            className="w-full glass p-4 space-y-2"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <p className="text-xs font-bold uppercase tracking-wider text-[var(--accent)] px-2">
+              More Admin Tools
+            </p>
+            <button
+              onClick={() => {
+                setActiveScreen("admin_submissions");
+                setMoreOpen(false);
+              }}
+              className="w-full sg-touch px-3 rounded-xl hover:bg-white/10 flex items-center gap-3 text-sm font-semibold"
+            >
+              <ClipboardCheck className="w-5 h-5 text-[var(--accent)]" />
+              Submissions & Grading
+            </button>
+            <button
+              onClick={() => {
+                setActiveScreen("library");
+                setMoreOpen(false);
+              }}
+              className="w-full sg-touch px-3 rounded-xl hover:bg-white/10 flex items-center gap-3 text-sm font-semibold"
+            >
+              <BookOpen className="w-5 h-5 text-[var(--accent)]" />
+              Browse Class Library
+            </button>
+            <button
+              onClick={() => {
+                setActiveScreen("profile");
+                setMoreOpen(false);
+              }}
+              className="w-full sg-touch px-3 rounded-xl hover:bg-white/10 flex items-center gap-3 text-sm font-semibold"
+            >
+              <UserIcon className="w-5 h-5 text-[var(--accent)]" />
+              Profile & Settings
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Mobile Floating Glass Bottom Tab Bar (left 12, right 12, bottom 14, height 68, radius 24) */}
       <nav
-        aria-label="Primary Navigation"
-        className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-[var(--bg-card)] border-t border-[var(--border-card)] px-2 py-1.5 flex items-center justify-around"
+        aria-label="Mobile Navigation"
+        style={{ borderRadius: "var(--radius-tabbar)" }}
+        className="md:hidden fixed left-3 right-3 bottom-[14px] h-[68px] z-30 glass px-2 flex items-center justify-around"
       >
-        {studentNav.map((item) => {
-          const active = item.id === "library" ? isLibraryActive : activeScreen === item.id;
+        {(isOwner ? ownerTabs : isAdmin ? adminTabs : studentTabs).map((item) => {
+          const active = isActive(item.id);
           return (
             <button
               key={item.id}
-              onClick={() => setActiveScreen(item.id)}
-              className={`relative sg-touch flex flex-col items-center justify-center gap-0.5 px-3 py-1.5 rounded-xl text-[11px] font-semibold transition-colors ${
-                active ? "text-[var(--accent-primary)]" : "text-[var(--text-secondary)]"
+              onClick={() => {
+                setMoreOpen(false);
+                setActiveScreen(item.id);
+              }}
+              className={`relative sg-touch flex flex-col items-center justify-center gap-1 px-2 text-[11px] font-semibold transition-colors ${
+                active ? "text-[var(--accent)]" : "text-[var(--muted)]"
               }`}
             >
               {item.icon}
               <span>{item.label}</span>
               {item.badge ? (
-                <span className="absolute top-1 right-2 w-2 h-2 rounded-full bg-[var(--status-warning)]" />
+                <span className="absolute top-1.5 right-2 w-2 h-2 rounded-full bg-[var(--accent)]" />
               ) : null}
             </button>
           );
         })}
+
+        {isAdmin && (
+          <button
+            onClick={() => setMoreOpen((o) => !o)}
+            className={`sg-touch flex flex-col items-center justify-center gap-1 px-2 text-[11px] font-semibold ${
+              moreOpen ? "text-[var(--accent)]" : "text-[var(--muted)]"
+            }`}
+          >
+            <MoreHorizontal className="w-6 h-6" strokeWidth={1.8} />
+            <span>More</span>
+          </button>
+        )}
       </nav>
     </div>
   );

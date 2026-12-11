@@ -1,25 +1,42 @@
 "use client";
 
-import React from "react";
-import {
-  ArrowRight,
-  Award,
-  BookOpen,
-  CalendarClock,
-  Flame,
-  Pin,
-  Sparkles,
-  Trophy,
-} from "lucide-react";
+import React, { useState } from "react";
+import { Search } from "lucide-react";
 import { useSchool } from "@/context/SchoolContext";
-import { SUBJECT_COLORS } from "@/types/school";
+import {
+  Avatar,
+  DailyGoalRing,
+  ProgressBar,
+  SubjectOrb,
+} from "@/components/ui/GlassUI";
 
 export function HomeScreen() {
-  const { db, currentUser, openFileViewer, setActiveScreen, getFileProgress } = useSchool();
+  const {
+    db,
+    leaderboard,
+    isSupabaseMode,
+    currentUser,
+    openSubject,
+    openFileViewer,
+    setActiveScreen,
+    getFileProgress,
+  } = useSchool();
+  const [search, setSearch] = useState("");
+  const [now] = useState(() => Date.now());
+  const [todayDate] = useState(() =>
+    new Date().toLocaleDateString("en-GB", {
+      weekday: "long",
+      day: "numeric",
+      month: "long",
+    })
+  );
+
   if (!currentUser) return null;
 
   const classId = currentUser.class_id;
-  const classSubjects = db.subjects.filter((s) => s.class_id === classId && !s.hidden);
+  const classSubjects = db.subjects
+    .filter((s) => s.class_id === classId && !s.hidden)
+    .sort((a, b) => a.order - b.order);
   const subjectIds = new Set(classSubjects.map((s) => s.id));
   const classCategories = db.categories.filter((c) => subjectIds.has(c.subject_id));
   const categoryIds = new Set(classCategories.map((c) => c.id));
@@ -27,7 +44,6 @@ export function HomeScreen() {
     (f) => categoryIds.has(f.category_id) && f.visibility === "visible"
   );
 
-  // Daily goal progress
   const today = new Date().toISOString().slice(0, 10);
   const dailyGoal =
     db.daily_goals.find((g) => g.class_id === classId && g.date === today) ??
@@ -42,264 +58,327 @@ export function HomeScreen() {
       p.completed_at?.startsWith(today)
   ).length;
 
-  const goalPct = Math.min(100, Math.round((completedTodayCount / dailyGoal.target) * 100));
-  const radius = 30;
-  const circumference = 2 * Math.PI * radius;
-  const strokeDashoffset = circumference - (goalPct / 100) * circumference;
+  const remaining = Math.max(0, dailyGoal.target - completedTodayCount);
 
   // Class rank
-  const classmates = db.users
-    .filter((u) => u.class_id === classId && u.status === "active")
-    .sort((a, b) => b.xp - a.xp);
-  const classRank = Math.max(1, classmates.findIndex((u) => u.id === currentUser.id) + 1);
+  const classLeaderboard =
+    isSupabaseMode && leaderboard.length > 0
+      ? leaderboard
+          .filter((e) => e.class_id === classId)
+          .map((e) => ({ id: e.user_id, name: e.name, xp: e.xp }))
+      : db.users
+          .filter((u) => u.class_id === classId && u.status === "active")
+          .sort((a, b) => b.xp - a.xp)
+          .map((u) => ({ id: u.id, name: u.name, xp: u.xp }));
 
-  // Pinned announcement
+  const classRankIdx = classLeaderboard.findIndex((u) => u.id === currentUser.id);
+  const classRank = classRankIdx >= 0 ? classRankIdx + 1 : 1;
+
   const pinnedAnnouncement = db.announcements.find(
-    (a) =>
-      a.pinned && (a.scope === "school" || a.class_id === classId)
+    (a) => a.pinned && (a.scope === "school" || a.class_id === classId)
   );
 
-  // Due soon (files with deadline, not yet completed)
   const dueSoonFiles = classFiles
-    .filter((f) => {
-      if (!f.deadline) return false;
-      const prog = getFileProgress(f.id);
-      return prog?.status !== "completed";
-    })
+    .filter((f) => f.deadline && getFileProgress(f.id)?.status !== "completed")
     .sort((a, b) => (a.deadline! < b.deadline! ? -1 : 1))
     .slice(0, 4);
 
-  // Continue where you left off (opened but not completed)
   const continueFiles = classFiles
     .filter((f) => getFileProgress(f.id)?.status === "opened")
     .slice(0, 3);
-
-  const initials = currentUser.name
-    .split(" ")
-    .map((n) => n[0])
-    .join("")
-    .slice(0, 2)
-    .toUpperCase();
 
   const getSubjectForFile = (categoryId: string) => {
     const cat = db.categories.find((c) => c.id === categoryId);
     return db.subjects.find((s) => s.id === cat?.subject_id);
   };
 
+  const formatDueLabel = (deadlineIso: string) => {
+    const diffDays = Math.ceil(
+      (new Date(deadlineIso).getTime() - now) / 86400000
+    );
+    if (diffDays <= 0) return { label: "Today", urgent: true };
+    if (diffDays === 1) return { label: "Tomorrow", urgent: true };
+    return {
+      label: new Date(deadlineIso).toLocaleDateString(undefined, { weekday: "long" }),
+      urgent: false,
+    };
+  };
+
+  const filteredSubjects = search.trim()
+    ? classSubjects.filter((s) =>
+        s.name.toLowerCase().includes(search.trim().toLowerCase())
+      )
+    : classSubjects;
+
+  const miniTop3 = classLeaderboard.slice(0, 3);
+  const meInTop3 = miniTop3.some((m) => m.id === currentUser.id);
+  const meRow = !meInTop3 ? classLeaderboard.find((m) => m.id === currentUser.id) : null;
+
   return (
-    <div className="space-y-6">
-      {/* Greeting with Avatar */}
-      <div className="flex items-center justify-between gap-4">
-        <div>
-          <p className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
-            {currentUser.level}
-          </p>
-          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">
-            Welcome back, {currentUser.name.split(" ")[0]}
+    <div className="space-y-4">
+      {/* Header */}
+      <header className="flex items-center justify-between gap-4">
+        <div className="min-w-0">
+          <p className="text-[13px] text-[var(--muted)]">{todayDate}</p>
+          <h1 className="font-display text-[26px] md:text-[28px] font-bold leading-tight truncate">
+            Hello, {currentUser.name.split(" ")[0]}
           </h1>
         </div>
-        <div className="w-12 h-12 rounded-2xl bg-[var(--accent-primary)] text-white flex items-center justify-center font-extrabold text-base shrink-0">
-          {initials}
-        </div>
-      </div>
 
-      {/* Big Blue Daily Goal Card with Progress Ring */}
-      <section className="rounded-[20px] bg-[#3451F5] text-white p-5 sm:p-6 shadow-sm flex items-center justify-between gap-4">
-        <div className="space-y-2">
-          <div className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider bg-white/15 px-3 py-1 rounded-full">
-            <Sparkles className="w-3.5 h-3.5" />
-            Daily Goal
-          </div>
-          <h2 className="text-lg sm:text-xl font-extrabold">
-            Complete {dailyGoal.target} study {dailyGoal.target === 1 ? "item" : "items"} today
-          </h2>
-          <p className="text-sm text-white/85">
-            {completedTodayCount} of {dailyGoal.target} completed today
-          </p>
-          <button
-            onClick={() => setActiveScreen("library")}
-            className="mt-1 inline-flex items-center gap-1.5 text-xs font-bold bg-white text-[#3451F5] px-4 py-2 rounded-xl hover:bg-white/90 transition-colors"
-          >
-            Open Library
-            <ArrowRight className="w-3.5 h-3.5" />
-          </button>
-        </div>
-
-        <div className="relative w-20 h-20 shrink-0 flex items-center justify-center">
-          <svg className="w-20 h-20 -rotate-90" viewBox="0 0 76 76">
-            <circle
-              cx="38"
-              cy="38"
-              r={radius}
-              stroke="rgba(255,255,255,0.22)"
-              strokeWidth="7"
-              fill="none"
+        <div className="flex items-center gap-3 shrink-0">
+          <div className="hidden md:flex items-center relative w-64">
+            <Search
+              aria-hidden="true"
+              className="w-4 h-4 text-[var(--muted)] absolute left-3.5 pointer-events-none"
             />
-            <circle
-              cx="38"
-              cy="38"
-              r={radius}
-              stroke="#FFFFFF"
-              strokeWidth="7"
-              strokeLinecap="round"
-              fill="none"
-              strokeDasharray={circumference}
-              strokeDashoffset={strokeDashoffset}
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search books, papers, assignments"
+              className="glass-input w-full h-[46px] rounded-[14px] pl-10 pr-4 text-[13px]"
             />
-          </svg>
-          <span className="absolute text-sm font-extrabold">{goalPct}%</span>
-        </div>
-      </section>
-
-      {/* Three Stat Cards: XP, Streak, Class Rank */}
-      <section className="grid grid-cols-3 gap-3 sm:gap-4">
-        <div className="sg-card p-4 flex flex-col gap-1.5">
-          <div className="w-9 h-9 rounded-xl bg-[#E3E8FF] text-[#2B3FB8] flex items-center justify-center">
-            <Award className="w-5 h-5" />
           </div>
-          <p className="text-xs font-semibold text-[var(--text-secondary)]">Total XP</p>
-          <p className="text-xl sm:text-2xl font-extrabold">{currentUser.xp}</p>
+          <Avatar name={currentUser.name} size={42} />
         </div>
+      </header>
 
-        <div className="sg-card p-4 flex flex-col gap-1.5">
-          <div className="w-9 h-9 rounded-xl bg-[#FFE3DC] text-[#A13A1F] flex items-center justify-center">
-            <Flame className="w-5 h-5" />
-          </div>
-          <p className="text-xs font-semibold text-[var(--text-secondary)]">Streak</p>
-          <p className="text-xl sm:text-2xl font-extrabold">{currentUser.streak}d</p>
-        </div>
-
-        <div className="sg-card p-4 flex flex-col gap-1.5">
-          <div className="w-9 h-9 rounded-xl bg-[#DDF5E6] text-[#1B6B3E] flex items-center justify-center">
-            <Trophy className="w-5 h-5" />
-          </div>
-          <p className="text-xs font-semibold text-[var(--text-secondary)]">Class Rank</p>
-          <p className="text-xl sm:text-2xl font-extrabold">#{classRank}</p>
-        </div>
-      </section>
-
-      {/* Pinned Announcement Card (warm cream tint) */}
-      {pinnedAnnouncement && (
-        <section
-          style={{
-            backgroundColor: "var(--pinned-bg)",
-            borderColor: "var(--pinned-border)",
-          }}
-          className="rounded-[20px] border p-5 space-y-2"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-[#85600A]">
-              <Pin className="w-4 h-4" />
-              Pinned Announcement
+      {/* Main 2-column Desktop / 1-column Mobile Grid */}
+      <div className="grid grid-cols-1 md:grid-cols-[1fr_320px] gap-4 items-start">
+        {/* Left Column */}
+        <div className="space-y-3.5 min-w-0">
+          {/* Daily Goal Hero Card */}
+          <section className="glass-hero p-4 sm:p-5 flex items-center gap-4">
+            <DailyGoalRing completed={completedTodayCount} target={dailyGoal.target} />
+            <div className="min-w-0 space-y-1">
+              <p className="text-[12px] font-bold uppercase tracking-wider text-[var(--accent)]">
+                Daily Goal
+              </p>
+              <h2 className="font-display text-[17px] sm:text-[18px] font-bold leading-snug">
+                {remaining === 0
+                  ? "Daily goal completed!"
+                  : `${remaining} more ${remaining === 1 ? "assignment" : "assignments"} to go`}
+              </h2>
+              <p className="text-[12px] text-[var(--muted)]">
+                Finish it to keep your {currentUser.streak}-day streak
+              </p>
             </div>
+          </section>
+
+          {/* 3 Equal Stat Cards */}
+          <section className="grid grid-cols-3 gap-3">
+            <button
+              onClick={() => setActiveScreen("progress")}
+              className="glass glass-interactive p-3.5 text-center space-y-0.5"
+            >
+              <p className="font-display text-[21px] font-bold text-[var(--text)]">
+                {currentUser.xp.toLocaleString()}
+              </p>
+              <p className="text-[12px] text-[var(--muted)]">XP</p>
+            </button>
+            <button
+              onClick={() => setActiveScreen("progress")}
+              className="glass glass-interactive p-3.5 text-center space-y-0.5"
+            >
+              <p className="font-display text-[21px] font-bold text-[var(--text)]">
+                {currentUser.streak} days
+              </p>
+              <p className="text-[12px] text-[var(--muted)]">Streak</p>
+            </button>
+            <button
+              onClick={() => setActiveScreen("ranking")}
+              className="glass glass-interactive p-3.5 text-center space-y-0.5"
+            >
+              <p className="font-display text-[21px] font-bold text-[var(--text)]">
+                #{classRank}
+              </p>
+              <p className="text-[12px] text-[var(--muted)]">Class rank</p>
+            </button>
+          </section>
+
+          {/* Desktop: Your Subjects 2-col Grid */}
+          <section className="hidden md:block space-y-3 pt-1">
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-[17px] font-bold">Your subjects</h2>
+              <button
+                onClick={() => setActiveScreen("library")}
+                className="text-xs font-bold text-[var(--accent)] hover:underline"
+              >
+                Open Library
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-3.5">
+              {filteredSubjects.map((sub) => {
+                const subCats = db.categories.filter((c) => c.subject_id === sub.id);
+                const catIds = new Set(subCats.map((c) => c.id));
+                const files = db.files.filter(
+                  (f) => catIds.has(f.category_id) && f.visibility === "visible"
+                );
+                const done = files.filter(
+                  (f) => getFileProgress(f.id)?.status === "completed"
+                ).length;
+                const pct = files.length ? Math.round((done / files.length) * 100) : 0;
+
+                return (
+                  <button
+                    key={sub.id}
+                    onClick={() => openSubject(sub.id)}
+                    className="glass glass-interactive p-4 text-left flex items-center gap-3.5"
+                  >
+                    <SubjectOrb color={sub.color} size={42} />
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <p className="font-display text-[15px] font-bold truncate">{sub.name}</p>
+                      <p className="text-[12px] text-[var(--muted)]">
+                        {files.length} files · {pct}%
+                      </p>
+                      <ProgressBar percent={pct} />
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Continue Where You Left Off */}
+          {continueFiles.length > 0 && (
+            <section className="glass p-4 space-y-2.5">
+              <h2 className="font-display text-[15px] font-bold">Continue where you left off</h2>
+              <div className="divide-y divide-[var(--divider)]">
+                {continueFiles.map((file) => {
+                  const sub = getSubjectForFile(file.category_id);
+                  const prog = getFileProgress(file.id);
+                  return (
+                    <button
+                      key={file.id}
+                      onClick={() => openFileViewer(file.id)}
+                      className="w-full py-2.5 first:pt-1 last:pb-1 flex items-center justify-between gap-3 text-left"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-semibold text-[14px] truncate">{file.title}</p>
+                        <p className="text-[12px] text-[var(--muted)] truncate">
+                          {sub?.name} · Page {prog?.last_page ?? 1}
+                        </p>
+                      </div>
+                      <span className="text-xs font-bold text-[var(--accent)] shrink-0">
+                        Continue
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+        </div>
+
+        {/* Right Column (320px desktop, stacked on mobile) */}
+        <div className="space-y-3.5 min-w-0">
+          {/* Pinned Announcement */}
+          {pinnedAnnouncement && (
             <button
               onClick={() => setActiveScreen("news")}
-              className="text-xs font-bold text-[#85600A] hover:underline"
+              className="w-full glass-pinned glass-interactive p-4 text-left space-y-1.5"
             >
-              View all
+              <p className="text-[11px] font-bold uppercase tracking-wider text-[#F9A8D4]">
+                PINNED · {pinnedAnnouncement.priority.toUpperCase()}
+              </p>
+              <h3 className="font-display text-[15px] font-bold line-clamp-2">
+                {pinnedAnnouncement.title}
+              </h3>
+              <p className="text-[13px] text-[var(--muted)] line-clamp-2">
+                {pinnedAnnouncement.body}
+              </p>
             </button>
-          </div>
-          <h3 className="font-bold text-base text-[var(--text-main)]">
-            {pinnedAnnouncement.title}
-          </h3>
-          <p className="text-sm text-[var(--text-secondary)] leading-relaxed">
-            {pinnedAnnouncement.body}
-          </p>
-        </section>
-      )}
+          )}
 
-      {/* Due Soon & Continue Where You Left Off */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        <section className="sg-card p-5 space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="font-extrabold text-base flex items-center gap-2">
-              <CalendarClock className="w-5 h-5 text-[var(--status-warning)]" />
-              Due Soon
-            </h2>
-            <span className="text-xs font-bold text-[var(--text-secondary)]">
-              {dueSoonFiles.length} pending
-            </span>
-          </div>
-
-          {dueSoonFiles.length === 0 ? (
-            <p className="text-sm text-[var(--text-secondary)] py-4">
-              All upcoming assignments are completed.
-            </p>
-          ) : (
-            <div className="space-y-2.5">
-              {dueSoonFiles.map((file) => {
-                const sub = getSubjectForFile(file.category_id);
-                const palette = sub ? SUBJECT_COLORS[sub.color] : SUBJECT_COLORS.mathematics;
-                const dueDate = new Date(file.deadline!).toLocaleDateString(undefined, {
-                  month: "short",
-                  day: "numeric",
-                });
-                return (
-                  <button
-                    key={file.id}
-                    onClick={() => openFileViewer(file.id)}
-                    className="w-full sg-touch p-3.5 rounded-2xl border border-[var(--border-card)] hover:bg-[var(--bg-subtle)] text-left flex items-center justify-between gap-3 transition-colors"
-                  >
-                    <div className="min-w-0 space-y-1">
+          {/* Due Soon */}
+          <section className="glass p-4 space-y-2.5">
+            <h2 className="font-display text-[15px] font-bold">Due soon</h2>
+            {dueSoonFiles.length === 0 ? (
+              <p className="text-[13px] text-[var(--muted)] py-2">
+                No pending deadlines.
+              </p>
+            ) : (
+              <div className="divide-y divide-[var(--divider)]">
+                {dueSoonFiles.map((file) => {
+                  const sub = getSubjectForFile(file.category_id);
+                  const due = formatDueLabel(file.deadline!);
+                  return (
+                    <button
+                      key={file.id}
+                      onClick={() => openFileViewer(file.id)}
+                      className="w-full py-2.5 first:pt-1 last:pb-1 flex items-center justify-between gap-3 text-left"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-semibold text-[14px] truncate">{file.title}</p>
+                        <p className="text-[12px] text-[var(--muted)] truncate">
+                          {sub?.name ?? "Subject"}
+                        </p>
+                      </div>
                       <span
-                        style={{ backgroundColor: palette.bg, color: palette.text }}
-                        className="inline-block text-[11px] font-bold px-2.5 py-0.5 rounded-full"
+                        className={`text-[12px] font-bold shrink-0 ${
+                          due.urgent ? "text-[var(--warning)]" : "text-[var(--muted)]"
+                        }`}
                       >
-                        {sub?.name ?? "Subject"}
+                        {due.label}
                       </span>
-                      <p className="font-bold text-sm truncate">{file.title}</p>
-                    </div>
-                    <div className="text-right shrink-0">
-                      <p className="text-xs font-bold text-[var(--status-warning)]">Due {dueDate}</p>
-                      <p className="text-[11px] font-semibold text-[var(--text-secondary)]">
-                        +{file.points} XP
-                      </p>
-                    </div>
-                  </button>
-                );
-              })}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          {/* Mini Class Leaderboard (Desktop Right Column) */}
+          <section className="hidden md:block glass p-4 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-[15px] font-bold">Class leaderboard</h2>
+              <button
+                onClick={() => setActiveScreen("ranking")}
+                className="text-xs font-bold text-[var(--accent)] hover:underline"
+              >
+                See all
+              </button>
             </div>
-          )}
-        </section>
-
-        <section className="sg-card p-5 space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="font-extrabold text-base flex items-center gap-2">
-              <BookOpen className="w-5 h-5 text-[var(--accent-primary)]" />
-              Continue Where You Left Off
-            </h2>
-          </div>
-
-          {continueFiles.length === 0 ? (
-            <p className="text-sm text-[var(--text-secondary)] py-4">
-              Open any study material in your Library to pick up right where you stopped.
-            </p>
-          ) : (
-            <div className="space-y-2.5">
-              {continueFiles.map((file) => {
-                const prog = getFileProgress(file.id);
-                const sub = getSubjectForFile(file.category_id);
+            <div className="space-y-1.5">
+              {miniTop3.map((entry, idx) => {
+                const isMe = entry.id === currentUser.id;
                 return (
-                  <button
-                    key={file.id}
-                    onClick={() => openFileViewer(file.id)}
-                    className="w-full sg-touch p-3.5 rounded-2xl border border-[var(--border-card)] hover:bg-[var(--bg-subtle)] text-left flex items-center justify-between gap-3 transition-colors"
+                  <div
+                    key={entry.id}
+                    className={`p-2.5 rounded-xl flex items-center justify-between gap-2 ${
+                      isMe ? "glass-selected" : ""
+                    }`}
                   >
-                    <div className="min-w-0">
-                      <p className="text-xs font-bold text-[var(--text-secondary)]">
-                        {sub?.name} • Page {prog?.last_page ?? 1}
-                      </p>
-                      <p className="font-bold text-sm truncate">{file.title}</p>
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span className="w-4 text-xs font-bold text-[var(--muted)]">{idx + 1}</span>
+                      <Avatar name={entry.name} size={28} />
+                      <span className="text-[13px] font-semibold truncate">
+                        {entry.name} {isMe ? "(you)" : ""}
+                      </span>
                     </div>
-                    <span className="px-3 py-1.5 rounded-xl bg-[#E3E8FF] text-[#2B3FB8] text-xs font-bold shrink-0">
-                      Resume
+                    <span className="text-[12px] font-bold text-[var(--accent)] shrink-0">
+                      {entry.xp.toLocaleString()} XP
                     </span>
-                  </button>
+                  </div>
                 );
               })}
+              {meRow && (
+                <div className="p-2.5 rounded-xl flex items-center justify-between gap-2 glass-selected">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="w-4 text-xs font-bold text-[var(--accent)]">{classRank}</span>
+                    <Avatar name={meRow.name} size={28} />
+                    <span className="text-[13px] font-semibold truncate">
+                      {meRow.name} (you)
+                    </span>
+                  </div>
+                  <span className="text-[12px] font-bold text-[var(--accent)] shrink-0">
+                    {meRow.xp.toLocaleString()} XP
+                  </span>
+                </div>
+              )}
             </div>
-          )}
-        </section>
+          </section>
+        </div>
       </div>
     </div>
   );

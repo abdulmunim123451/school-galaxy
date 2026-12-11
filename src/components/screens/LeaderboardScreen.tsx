@@ -1,17 +1,32 @@
 "use client";
 
 import React, { useMemo, useState } from "react";
-import { ArrowUpRight, Flame, Medal, Trophy } from "lucide-react";
 import { useSchool } from "@/context/SchoolContext";
+import { Avatar } from "@/components/ui/GlassUI";
 
 export function LeaderboardScreen() {
-  const { db, currentUser } = useSchool();
+  const { db, leaderboard, isSupabaseMode, currentUser } = useSchool();
   const [scope, setScope] = useState<"class" | "school">("class");
   const [timeframe, setTimeframe] = useState<"week" | "month" | "all_time">("all_time");
+  const [now] = useState(() => Date.now());
 
   const ranked = useMemo(() => {
     if (!currentUser) return [];
-    const now = Date.now();
+
+    if (isSupabaseMode && leaderboard.length > 0 && timeframe === "all_time") {
+      return leaderboard
+        .filter((e) => (scope === "class" ? e.class_id === currentUser.class_id : true))
+        .map((e) => ({
+          id: e.user_id,
+          name: e.name,
+          level: e.level,
+          streak: e.streak,
+          xp: e.xp,
+          class_id: e.class_id,
+        }))
+        .sort((a, b) => b.xp - a.xp || b.streak - a.streak || a.name.localeCompare(b.name));
+    }
+
     const cutoff =
       timeframe === "week"
         ? now - 7 * 86400000
@@ -47,123 +62,106 @@ export function LeaderboardScreen() {
         };
       })
       .sort((a, b) => b.xp - a.xp || b.streak - a.streak || a.name.localeCompare(b.name));
-  }, [db.users, db.progress, currentUser, scope, timeframe]);
+  }, [db.users, db.progress, leaderboard, isSupabaseMode, currentUser, scope, timeframe, now]);
 
   if (!currentUser) return null;
 
   const myIndex = ranked.findIndex((r) => r.id === currentUser.id);
-  const myRank = myIndex >= 0 ? myIndex + 1 : ranked.length;
+  const myRank = myIndex >= 0 ? myIndex + 1 : Math.max(1, ranked.length);
   const myEntry = ranked[myIndex];
   const nextEntry = myIndex > 0 ? ranked[myIndex - 1] : null;
-  const xpToNext = nextEntry && myEntry ? Math.max(1, nextEntry.xp - myEntry.xp + 1) : 0;
+  const xpToNext = nextEntry && myEntry ? Math.max(1, nextEntry.xp - myEntry.xp) : 0;
 
-  const getRankBadge = (rank: number) => {
+  const renderRankBadge = (rank: number) => {
     if (rank === 1) {
       return (
-        <span className="w-9 h-9 rounded-xl bg-[#FFF1CC] text-[#85600A] flex items-center justify-center font-extrabold text-sm shrink-0">
-          <Trophy className="w-4 h-4" />
+        <span
+          style={{ background: "#FCD34D", color: "#0B1020" }}
+          className="w-[26px] h-[26px] rounded-full flex items-center justify-center font-display text-xs font-bold shrink-0"
+        >
+          1
         </span>
       );
     }
     if (rank === 2) {
       return (
-        <span className="w-9 h-9 rounded-xl bg-[#E8ECF4] text-[#3E4759] flex items-center justify-center font-extrabold text-sm shrink-0">
-          <Medal className="w-4 h-4" />
+        <span
+          style={{ background: "#CBD5E1", color: "#0B1020" }}
+          className="w-[26px] h-[26px] rounded-full flex items-center justify-center font-display text-xs font-bold shrink-0"
+        >
+          2
         </span>
       );
     }
     if (rank === 3) {
       return (
-        <span className="w-9 h-9 rounded-xl bg-[#FFE3DC] text-[#A13A1F] flex items-center justify-center font-extrabold text-sm shrink-0">
-          <Medal className="w-4 h-4" />
+        <span
+          style={{ background: "#E0A070", color: "#0B1020" }}
+          className="w-[26px] h-[26px] rounded-full flex items-center justify-center font-display text-xs font-bold shrink-0"
+        >
+          3
         </span>
       );
     }
     return (
-      <span className="w-9 h-9 rounded-xl bg-[var(--bg-subtle)] text-[var(--text-secondary)] flex items-center justify-center font-extrabold text-sm shrink-0">
+      <span className="w-[26px] h-[26px] flex items-center justify-center font-display text-[13px] font-bold text-[var(--muted)] shrink-0">
         {rank}
       </span>
     );
   };
 
   return (
-    <div className="space-y-5">
-      <div>
-        <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">Leaderboard</h1>
-        <p className="text-sm text-[var(--text-secondary)]">
-          Friendly competition across your class and school.
-        </p>
-      </div>
+    <div className="space-y-4">
+      <h1 className="font-display text-[26px] md:text-[28px] font-bold">Leaderboard</h1>
 
-      {/* Segmented Tabs: Class / School & Week / Month / All time */}
-      <div className="flex flex-col sm:flex-row gap-3 sm:items-center sm:justify-between">
-        <div className="grid grid-cols-2 p-1 rounded-xl bg-[var(--bg-card)] border border-[var(--border-card)] sm:w-64">
+      {/* Glass Segmented Control */}
+      <div className="glass p-1.5 grid grid-cols-4 gap-1">
+        {(
+          [
+            { label: "Class", active: scope === "class", onClick: () => setScope("class") },
+            { label: "School", active: scope === "school", onClick: () => setScope("school") },
+            { label: "Week", active: timeframe === "week", onClick: () => setTimeframe("week") },
+            {
+              label: "All time",
+              active: timeframe === "all_time",
+              onClick: () => setTimeframe("all_time"),
+            },
+          ] as const
+        ).map((tab) => (
           <button
-            onClick={() => setScope("class")}
-            className={`sg-touch rounded-lg text-xs font-bold transition-colors ${
-              scope === "class"
-                ? "bg-[var(--accent-primary)] text-white"
-                : "text-[var(--text-secondary)]"
+            key={tab.label}
+            onClick={tab.onClick}
+            style={
+              tab.active
+                ? { background: "rgba(139,124,255,0.5)", color: "#F4F6FF" }
+                : undefined
+            }
+            className={`sg-touch rounded-xl text-[12px] sm:text-[13px] font-bold transition-colors ${
+              tab.active ? "" : "text-[var(--muted)] hover:text-[var(--text)]"
             }`}
           >
-            Class
+            {tab.label}
           </button>
-          <button
-            onClick={() => setScope("school")}
-            className={`sg-touch rounded-lg text-xs font-bold transition-colors ${
-              scope === "school"
-                ? "bg-[var(--accent-primary)] text-white"
-                : "text-[var(--text-secondary)]"
-            }`}
-          >
-            School
-          </button>
-        </div>
-
-        <div className="grid grid-cols-3 p-1 rounded-xl bg-[var(--bg-card)] border border-[var(--border-card)] sm:w-80">
-          {(
-            [
-              { id: "week", label: "Week" },
-              { id: "month", label: "Month" },
-              { id: "all_time", label: "All time" },
-            ] as const
-          ).map((tf) => (
-            <button
-              key={tf.id}
-              onClick={() => setTimeframe(tf.id)}
-              className={`sg-touch rounded-lg text-xs font-bold transition-colors ${
-                timeframe === tf.id
-                  ? "bg-[var(--bg-subtle)] text-[var(--text-main)]"
-                  : "text-[var(--text-secondary)]"
-              }`}
-            >
-              {tf.label}
-            </button>
-          ))}
-        </div>
+        ))}
       </div>
 
-      {/* Blue "Your rank" Card */}
-      <section className="rounded-[20px] bg-[#3451F5] text-white p-5 sm:p-6 flex items-center justify-between gap-4">
-        <div className="space-y-1">
-          <p className="text-xs font-bold uppercase tracking-wider text-white/80">Your Rank</p>
-          <div className="flex items-baseline gap-3">
-            <span className="text-3xl sm:text-4xl font-extrabold">#{myRank}</span>
-            <span className="text-sm font-bold text-white/90">{myEntry?.xp ?? 0} XP</span>
-          </div>
-          <p className="text-xs sm:text-sm text-white/85 flex items-center gap-1">
-            {nextEntry ? (
-              <>
-                <ArrowUpRight className="w-4 h-4 shrink-0" />
-                {xpToNext} XP needed to pass {nextEntry.name.split(" ")[0]} (#{myRank - 1})
-              </>
-            ) : (
-              "You are leading the board!"
-            )}
+      {/* YOUR RANK Hero Card */}
+      <section className="glass-hero p-5 flex items-center justify-between gap-4">
+        <div>
+          <p className="text-[12px] font-bold uppercase tracking-wider text-[var(--accent)]">
+            Your Rank
           </p>
+          <p className="font-display text-[34px] font-bold leading-none mt-1">#{myRank}</p>
         </div>
-        <div className="w-14 h-14 rounded-2xl bg-white/15 flex items-center justify-center shrink-0">
-          <Trophy className="w-7 h-7" />
+        <div className="text-right space-y-0.5">
+          <p className="font-display text-[15px] font-bold text-[var(--text)]">
+            {(myEntry?.xp ?? 0).toLocaleString()} XP
+          </p>
+          <p className="text-[12px] text-[var(--muted)]">
+            {nextEntry
+              ? `${xpToNext.toLocaleString()} XP to reach #${myRank - 1}`
+              : "Leading the board"}
+          </p>
         </div>
       </section>
 
@@ -172,37 +170,23 @@ export function LeaderboardScreen() {
         {ranked.map((entry, idx) => {
           const rank = idx + 1;
           const isMe = entry.id === currentUser.id;
-          const cls = db.classes.find((c) => c.id === entry.class_id);
-
           return (
             <div
               key={entry.id}
-              className={`sg-card p-4 flex items-center justify-between gap-3 transition-colors ${
-                isMe ? "border-2 border-[var(--accent-primary)] bg-[#E3E8FF]/25" : ""
-              }`}
+              className={`${
+                isMe ? "glass-selected" : "glass"
+              } px-4 py-3 flex items-center justify-between gap-3`}
             >
-              <div className="flex items-center gap-3.5 min-w-0">
-                {getRankBadge(rank)}
-                <div className="min-w-0">
-                  <p className="font-bold text-sm sm:text-base truncate">
-                    {entry.name} {isMe ? "(You)" : ""}
-                  </p>
-                  <p className="text-xs text-[var(--text-secondary)] truncate">
-                    {entry.level}
-                    {scope === "school" && cls ? ` • ${cls.name}` : ""}
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-4 shrink-0">
-                <span className="hidden sm:inline-flex items-center gap-1 text-xs font-bold text-[#A13A1F]">
-                  <Flame className="w-3.5 h-3.5" />
-                  {entry.streak}d
-                </span>
-                <span className="font-extrabold text-sm sm:text-base text-[var(--accent-primary)]">
-                  {entry.xp} XP
+              <div className="flex items-center gap-3 min-w-0">
+                {renderRankBadge(rank)}
+                <Avatar name={entry.name} size={34} />
+                <span className="font-semibold text-[14px] truncate">
+                  {entry.name} {isMe ? "(you)" : ""}
                 </span>
               </div>
+              <span className="font-display text-[14px] font-bold text-[var(--accent)] shrink-0">
+                {entry.xp.toLocaleString()} XP
+              </span>
             </div>
           );
         })}

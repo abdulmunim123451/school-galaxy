@@ -395,6 +395,10 @@ CREATE POLICY "Users update own profile (non-privileged fields)"
     AND role = (SELECT role FROM public.users WHERE id = auth.uid())
     AND status = (SELECT status FROM public.users WHERE id = auth.uid())
     AND xp = (SELECT xp FROM public.users WHERE id = auth.uid())
+    AND class_id IS NOT DISTINCT FROM (SELECT class_id FROM public.users WHERE id = auth.uid())
+    AND streak = (SELECT streak FROM public.users WHERE id = auth.uid())
+    AND level = (SELECT level FROM public.users WHERE id = auth.uid())
+    AND student_id IS NOT DISTINCT FROM (SELECT student_id FROM public.users WHERE id = auth.uid())
   );
 
 CREATE POLICY "Owner manages all users"
@@ -782,6 +786,8 @@ DECLARE
   v_points INTEGER;
   v_total_xp INTEGER;
   v_level TEXT;
+  v_streak INTEGER;
+  v_last_date DATE;
 BEGIN
   IF v_user_id IS NULL THEN
     RAISE EXCEPTION 'Not authenticated';
@@ -843,9 +849,20 @@ BEGIN
     ELSE 'Cadet'
   END;
 
+  -- Update streak based on last_active_at date
+  v_last_date := (v_user.last_active_at AT TIME ZONE 'UTC')::DATE;
+  IF v_user.streak = 0 OR v_last_date < (CURRENT_DATE - 1) THEN
+    v_streak := 1;
+  ELSIF v_last_date = (CURRENT_DATE - 1) THEN
+    v_streak := v_user.streak + 1;
+  ELSE
+    v_streak := v_user.streak;
+  END IF;
+
   UPDATE public.users
   SET xp = v_total_xp,
       level = v_level,
+      streak = v_streak,
       last_active_at = now()
   WHERE id = v_user_id;
 
@@ -912,3 +929,28 @@ AS $$
   LEFT JOIN timeframe_xp tx ON tx.user_id = su.id
   ORDER BY xp DESC, su.streak DESC, su.name ASC;
 $$;
+
+
+-- ============================================================================
+-- 8. FUNCTION EXECUTE PERMISSIONS (REVOKE FROM ANON EXCEPT lookup_class_by_code)
+-- ============================================================================
+
+REVOKE EXECUTE ON FUNCTION public.is_active_member() FROM PUBLIC, anon;
+REVOKE EXECUTE ON FUNCTION public.is_owner() FROM PUBLIC, anon;
+REVOKE EXECUTE ON FUNCTION public.current_user_class_id() FROM PUBLIC, anon;
+REVOKE EXECUTE ON FUNCTION public.is_class_admin(UUID) FROM PUBLIC, anon;
+REVOKE EXECUTE ON FUNCTION public.get_subject_class_id(UUID) FROM PUBLIC, anon;
+REVOKE EXECUTE ON FUNCTION public.get_category_class_id(UUID) FROM PUBLIC, anon;
+REVOKE EXECUTE ON FUNCTION public.complete_file(UUID) FROM PUBLIC, anon;
+REVOKE EXECUTE ON FUNCTION public.get_leaderboard(TEXT, TEXT) FROM PUBLIC, anon;
+
+GRANT EXECUTE ON FUNCTION public.is_active_member() TO authenticated;
+GRANT EXECUTE ON FUNCTION public.is_owner() TO authenticated;
+GRANT EXECUTE ON FUNCTION public.current_user_class_id() TO authenticated;
+GRANT EXECUTE ON FUNCTION public.is_class_admin(UUID) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.get_subject_class_id(UUID) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.get_category_class_id(UUID) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.complete_file(UUID) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.get_leaderboard(TEXT, TEXT) TO authenticated;
+
+GRANT EXECUTE ON FUNCTION public.lookup_class_by_code(TEXT) TO anon, authenticated;
